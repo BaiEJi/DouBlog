@@ -187,7 +187,7 @@ GET /api/workspaces
 ```json
 [
   { "id": 1, "name": "默认知识库", "description": "", "post_count": 2,
-    "created_at": "...", "updated_at": "..." }
+    "revision": 1, "protected": false, "created_at": "...", "updated_at": "..." }
 ]
 ```
 
@@ -204,8 +204,10 @@ POST /api/workspaces
 
 ```
 PUT /api/workspaces/<id>
-{ "name": "新名称", "description": "新描述" }   // 均可选
+{ "name": "新名称", "description": "新描述", "revision": 1 }
 ```
+
+更新字段可省略。提交旧 `revision` 时返回 409。知识库对象中的 `protected` 表示删除保护。
 
 ### 3.4 删除知识库
 
@@ -213,7 +215,7 @@ PUT /api/workspaces/<id>
 DELETE /api/workspaces/<id>
 ```
 
-**保护**：库下仍有文章 → 400（`知识库下仍有 N 篇文章…`）；最后一个库不可删除 → 400。
+**保护**：系统知识库 → 403；库下仍有文章或思维导图 → 400；最后一个库 → 400。
 
 ## 4. 文章 API
 
@@ -321,12 +323,12 @@ Content-Type: application/json
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `title` | ✅ | 标题 |
-| `name` | ✅（或从 `slug` 字段解析末段） | URL 路径段，须匹配 `^[a-zA-Z][a-zA-Z0-9-]{3,100}$` 且**全局唯一** |
+| `name` | ✅（或从 `slug` 字段解析末段） | 3–100 字符，以英文字母开头，后续可用字母、数字和连字符，**在所属知识库内唯一** |
 | `content` | | Markdown 正文 |
 | `summary` | | 摘要 |
 | `workspace_id` | | 所属知识库 ID，缺省 = 默认知识库 |
 | `parent_id` | | 父文章 ID，缺省/0 = 该库顶级（父文章必须属于同一知识库） |
-| `status` | | `published`（默认）/ `archived` |
+| `status` | | `published`（HTTP 默认）/ `draft` / `archived` |
 | `is_top` | | 是否置顶 |
 | `tags` | | 字符串数组 |
 
@@ -337,11 +339,12 @@ Content-Type: application/json
 ```json
 {
   "success": true, "code": 201, "message": "创建成功",
-  "data": { "id": 3, "title": "新文章", "name": "new-post", "slug": "/new-post", "level": 0, "created_at": "..." }
+  "data": { "id": 3, "title": "新文章", "name": "new-post", "slug": "/new-post", "workspace_id": 1,
+    "parent_id": 0, "level": 0, "status": "published", "revision": 1, "created_at": "..." }
 }
 ```
 
-**常见 400 错误**：`标题不能为空` / `英文名不能为空` / `英文名格式无效…` / `该英文名已被使用…` / `父文章已达最大层级限制（最多3层）`
+**常见 400 错误**：`标题不能为空` / `英文名不能为空` / `英文名格式无效…` / `该英文名已被使用…` / `父文章不存在` / `父文章已达最大层级限制（最多3层）`
 
 ### 4.5 更新文章
 
@@ -373,7 +376,7 @@ DELETE /api/posts/slug/hello-doublog
 | 默认（非级联） | **子文章提升为顶级文章**（parent_id=0, level=0，挂到所属知识库 workspaces.children_order） |
 | `?recursive=1` | **递归删除所有子孙文章** |
 
-删除同时写一条操作日志。成功返回 `200`。
+删除同时写一条操作日志。成功返回 `200`。直接删除受保护文章，或递归删除包含受保护文章的子树时返回 `403`。详情及树节点的 `protected` 字段标识保护状态。
 
 ### 4.7 拖拽排序
 
@@ -1155,7 +1158,7 @@ POST /api/steamidler/accounts/{steamid}/idle {appids:[]} | /stop | /shared_secre
 
 | 模块 | 工具 | 能力 |
 | --- | --- | --- |
-| `blog` | `search_knowledge`、`read_knowledge` | 选择文章、日记、书签或资产，分页搜索并分段读取正文 |
+| `blog` | `get_agent_handbook`、`list_workspaces`、`get_workspace_tree`、`search_knowledge`、`read_knowledge`、`read_knowledge_batch`、`list_diary_journals` | 读系统手册、知识库目录和文章树，检索资料及批量读取文章 |
 | `mindmap` | `search_maps`、`read_map_outline` | 查导图目录并分页读取节点文本摘要和父子关系 |
 | `gamemap` | `search_games`、`list_chapters`、`get_chapter_brief` | 查游戏、按剧情顺序查章节并组合读取事件与人物 |
 | `practice` | `search_problems`、`read_problem` | 查题库和到期复习题，读取题面、题解和代码 |
@@ -1175,7 +1178,7 @@ POST /api/steamidler/accounts/{steamid}/idle {appids:[]} | /stop | /shared_secre
 
 | 模块 | 工具 | 写入范围 |
 | --- | --- | --- |
-| `blog` | `save_article`、`save_diary`、`save_bookmark`、`save_asset` | 新建文章草稿、日记、书签或文本资产，亦可编辑指定记录 |
+| `blog` | `save_article`、`delete_article`、`save_workspace`、`delete_workspace`、`reorder_articles`、`save_diary`、`save_bookmark`、`save_asset` | 管理知识库、文章、同级顺序、日记、书签和文本资产 |
 | `mindmap` | `create_map`、`rename_map`、`add_map_node` | 建立导图、重命名、追加文本节点 |
 | `gamemap` | `save_game`、`save_chapter` | 新建和编辑游戏、章节资料，为新章节建立画板 |
 | `practice` | `create_problem`、`update_problem`、`record_review` | 录题、修改题面和笔记、登记复习结果 |
@@ -1189,6 +1192,20 @@ POST /api/steamidler/accounts/{steamid}/idle {appids:[]} | /stop | /shared_secre
 | `clash` | `set_proxy_enabled` | 设置本机系统代理开关 |
 
 写入工具默认关闭。带 `mutation_id` 的写入用同一令牌、同一编号和参数重试可重放结果。配置项可使用 `if_absent` 或 `if_updated_at` 做并发检查，接口与系统代理开关采用明确的目标状态。开发者工具箱处理输入并返回结果，属于无持久状态的计算。
+
+`get_agent_handbook` 无参数，返回 `workspace`、`article` 和原始 Markdown `content`。`list_workspaces` 返回 `items`，`get_workspace_tree({workspace_id})` 返回 `workspace` 与按序排列的 `tree`。树节点和知识库对象提供 `revision` 和 `protected`。
+
+`read_knowledge_batch` 接收 `ids`（1–50 个文章 ID）和可选的 `max_chars`（每篇 1–8000 字符，默认 8000）。结果中的 `items` 按首次出现的输入顺序去重，含标题、所在库、版本、Markdown `content` 和 `next_offset`。缺失 ID 单独放入 `missing_ids`。正文截断时可用 `read_knowledge` 从该篇的 `next_offset` 续读。批量读取不计浏览量。旧调用名 `read_articles` 是同一工具的别名，沿用原开关权限。
+
+| 工具 | 写入参数（均另须 `mutation_id`） |
+| --- | --- |
+| `save_article` | 新建时提供 `title`、`name`，可选 `workspace_id`。编辑须提供 `id`、`revision`。可设置 `content`、`summary`、`parent_id`（0 为顶级）及 `status`（`draft`、`published`、`archived`，新建缺省为草稿） |
+| `delete_article` | `id`、`revision`，有子文章时须显式传入 `recursive: true` |
+| `save_workspace` | 新建须有 `name`。编辑须有 `id`、`revision`，可更新 `name`、`description` |
+| `delete_workspace` | `id`、`revision`，只接受可删除的空知识库 |
+| `reorder_articles` | `workspace_id`、`parent_id`（0 为顶级）、`children_order`（完整且无重复的同级文章 ID 列表）、`revision`（顶级取 `workspace.revision`，子级取父文章版本） |
+
+HTTP 和 MCP 都保护「Agent手册」及《语法完全指南》。直接删除系统文章或递归删除包含该文章的子树时，共用删除操作拒绝写入。
 
 查询示例通过 `POST /mcp/blog` 发送以下 JSON-RPC 消息。客户端同时发送 `Authorization: Bearer <token>`、`Content-Type: application/json` 和 `Accept: application/json, text/event-stream`。
 

@@ -12,12 +12,14 @@ from app.shared.timestamps import _iso, _utcnow  # noqa: F401  (_utcnow 兼容�
 class Workspace(Base):
     """知识库模型：文章的顶层分组，顶级文章顺序存在本行的 children_order"""
     __tablename__ = 'blog_workspaces'
+    __table_args__ = (Index('uq_blog_workspaces_system_key', 'system_key', unique=True),)
 
     id = mapped_column(Integer, primary_key=True, autoincrement=True)
     name = mapped_column(String(100), nullable=False, unique=True, comment='知识库名称')
     description = mapped_column(String(500), nullable=True, comment='描述')
     children_order = mapped_column(Text, nullable=True, comment='顶级文章排序JSON数组')
     revision = mapped_column(Integer, nullable=False, default=1, server_default='1')
+    system_key = mapped_column(String(50), nullable=True)
 
     created_at = mapped_column(DateTime(timezone=True), server_default=func.now(), comment='创建时间')
     updated_at = mapped_column(DateTime(timezone=True), server_default=func.now(),
@@ -29,6 +31,7 @@ class Workspace(Base):
             'revision': self.revision,
             'name': self.name,
             'description': self.description or '',
+            'protected': self.system_key is not None,
             'created_at': _iso(self.created_at),
             'updated_at': _iso(self.updated_at),
         }
@@ -47,7 +50,10 @@ class Workspace(Base):
 class Post(Base):
     """文章模型，支持树形结构，隶属于某个知识库"""
     __tablename__ = 'blog_posts'
-    __table_args__ = (Index('ix_blog_link_scope', 'workspace_id', 'id'),)
+    __table_args__ = (
+        Index('ix_blog_link_scope', 'workspace_id', 'id'),
+        Index('uq_blog_posts_system_key', 'system_key', unique=True),
+    )
 
     id = mapped_column(Integer, primary_key=True, autoincrement=True)
     title = mapped_column(String(200), nullable=False, comment='文章标题')
@@ -64,6 +70,7 @@ class Post(Base):
     level = mapped_column(Integer, default=0, comment='层级深度')
     children_order = mapped_column(Text, nullable=True, comment='子节点排序JSON数组，如[3,1,5]')
     revision = mapped_column(Integer, nullable=False, default=1, server_default='1')
+    system_key = mapped_column(String(50), nullable=True)
     links_hash = mapped_column(String(64), nullable=True)
 
     author = mapped_column(String(50), default='admin', comment='作者')
@@ -100,6 +107,7 @@ class Post(Base):
             'name': self.name,
             'slug': self.slug,
             'summary': self.summary or '',
+            'protected': self.system_key is not None,
             'workspace_id': self.workspace_id,
             'parent_id': self.parent_id,
             'level': self.level,
@@ -133,6 +141,7 @@ class Post(Base):
             'workspace_id': self.workspace_id,
             'level': self.level,
             'children_order': self._parse_children_order(),
+            'protected': self.system_key is not None,
             'is_top': self.is_top,
             'view_count': self.view_count,
             'tags': self._parse_tags(),

@@ -50,6 +50,9 @@ def _provider(request, module):
 def enabled_tools(session, module, provider):
     overrides = dict(session.execute(select(McpToolSetting.tool, McpToolSetting.enabled)
                                      .where(McpToolSetting.module == module)).all())
+    for alias, name in provider.tool_aliases.items():
+        if alias in overrides:
+            overrides.setdefault(name, overrides[alias])
     return frozenset(name for name in provider.tools if overrides.get(name, name in provider.initially_enabled))
 
 
@@ -105,13 +108,15 @@ class ToolSetting(BaseModel):
 
 @router.put('/{module}/tools/{tool}')
 async def set_tool(request: Request, module: str, tool: str, body: ToolSetting):
-    if tool not in _provider(request, module).tools:
+    provider = _provider(request, module)
+    name = provider.tool_aliases.get(tool, tool)
+    if name not in provider.tools:
         raise HTTPException(404, '模块未注册此工具')
 
     def save():
         session = db.session
         insert = pg_insert if session.bind.dialect.name == 'postgresql' else sqlite_insert
-        stmt = insert(McpToolSetting).values(module=module, tool=tool, enabled=body.enabled)
+        stmt = insert(McpToolSetting).values(module=module, tool=name, enabled=body.enabled)
         session.execute(stmt.on_conflict_do_update(index_elements=['module', 'tool'],
                                                   set_={'enabled': stmt.excluded.enabled}))
         session.commit()

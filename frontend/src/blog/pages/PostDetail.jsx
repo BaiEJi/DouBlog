@@ -424,17 +424,17 @@ export default function PostDetail({ dark, setDark }) {
     apiFetch(`/api/posts/id/${node.id}?recursive=1`, { method: 'DELETE' })
       .then(response => response.json())
       .then(d => {
-        if (d && d.success) {
-          invalidatePost(node.id)
-          void refreshWorkspaces()
-          void invalidateWorkspaceTree(workspaceId)
-          if (node.id === parseInt(id)) {
-            navigate(homeUrl)
-            return
-          }
+        if (!d.success) {
+          setTreeError(d.message || '删除文章失败')
+          return
         }
+        setTreeError('')
+        invalidatePost(node.id)
+        void refreshWorkspaces()
+        void invalidateWorkspaceTree(workspaceId)
+        if (node.id === parseInt(id)) navigate(homeUrl)
       })
-      .catch(console.error)
+      .catch(error => setTreeError(error.message || '删除文章失败'))
   }, [homeUrl, id, navigate, refreshWorkspaces, workspaceId])
 
   const handleDeletePost = useCallback((node) => {
@@ -876,8 +876,10 @@ export default function PostDetail({ dark, setDark }) {
               const parentId = findNodeParentId(tree, contextMenu.node.id)
               navigate(workspaceUrl('/create', workspaceId, parentId))
             }},
-            { separator: true },
-            { label: '删除文章', danger: true, onClick: () => handleDeletePost(contextMenu.node) },
+            ...(contextMenu.node.protected ? [] : [
+              { separator: true },
+              { label: '删除文章', danger: true, onClick: () => handleDeletePost(contextMenu.node) },
+            ]),
           ]}
           onClose={() => setContextMenu(null)}
         />

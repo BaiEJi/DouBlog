@@ -82,10 +82,10 @@ def test_list_excludes_content(client, auth_headers):
 
     assert response.status_code == 200
     data = response.json()['data']
-    assert data['total'] == 2
+    assert data['total'] == 3  # 两篇测试文章及 Agent 手册中的指南
     for item in data['items']:
         assert 'content' not in item          # 正文不进入列表
-        assert item['summary'] == ''          # 其他字段仍在
+        assert 'summary' in item              # 其他字段仍在
         assert item['slug'].startswith('/')
 
 
@@ -109,7 +109,7 @@ def test_pagination(client, auth_headers):
     for i in range(5):
         _create(client, auth_headers, f'P{i}', f'page-item-{i}')
 
-    r = client.get('/api/posts?page=2&page_size=2', headers=auth_headers)
+    r = client.get('/api/posts?page=2&page_size=2&workspace_id=1', headers=auth_headers)
     data = r.json()['data']
     assert data['total'] == 5
     assert data['total_pages'] == 3
@@ -355,7 +355,7 @@ def test_gzip_compression_for_large_json(client, auth_headers):
     # httpx 按响应头自动解压，content 即原始 JSON
     data = json.loads(response.content.decode('utf-8'))
     assert data['success'] is True
-    assert data['data']['total'] == 3
+    assert data['data']['total'] == 4
 
 
 def test_no_gzip_for_small_response(client, auth_headers):

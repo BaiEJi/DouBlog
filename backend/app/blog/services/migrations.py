@@ -45,6 +45,10 @@ def ensure_migrations(engine):
             conn.execute(text('ALTER TABLE blog_workspaces ADD COLUMN revision INTEGER NOT NULL DEFAULT 1'))
 
     with engine.begin() as conn:
+        for table, columns in [('blog_workspaces', ws_columns), ('blog_posts', post_columns)]:
+            if 'system_key' not in columns:
+                conn.execute(text(f'ALTER TABLE {table} ADD COLUMN system_key VARCHAR(50)'))
+            conn.execute(text(f'CREATE UNIQUE INDEX IF NOT EXISTS uq_{table}_system_key ON {table} (system_key)'))
         # 2. 默认知识库
         ws_count = conn.execute(text('SELECT COUNT(*) FROM blog_workspaces')).scalar() or 0
         if ws_count == 0:
@@ -78,3 +82,6 @@ def ensure_migrations(engine):
     with Session(engine) as session:
         rebuild_link_index(session)
         session.commit()
+
+    from .agent_handbook import seed_agent_handbook
+    seed_agent_handbook(engine)

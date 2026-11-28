@@ -24,14 +24,15 @@ _access = ContextVar('mcp_request_access')
 
 async def _call_tool(app, provider, params):
     token_id, enabled = _access.get()
-    if params.name not in enabled:
+    name = provider.tool_aliases.get(params.name, params.name)
+    if name not in enabled:
         raise MCPError(-32602, '工具未开放或不存在')
     try:
-        args = provider.tools[params.name].inputs.model_validate(params.arguments or {})
+        args = provider.tools[name].inputs.model_validate(params.arguments or {})
         def execute():
             binding = mcp_application.set(app)
             try:
-                return provider.execute(params.name, args, token_id)
+                return provider.execute(name, args, token_id)
             finally:
                 mcp_application.reset(binding)
         data = await run_db(execute)
@@ -63,6 +64,7 @@ def _transport(app, provider):
 
     def input_schema(name):
         _, enabled = _access.get()
+        name = provider.tool_aliases.get(name, name)
         return catalog[name].input_schema if name in enabled else None
 
     server = Server(provider.server_name, version='1.0', instructions=provider.instructions,

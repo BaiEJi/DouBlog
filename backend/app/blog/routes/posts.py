@@ -311,85 +311,94 @@ async def get_post_tree(request: Request):
     Returns:
         树形结构的文章列表
     """
+    workspace_id = _query_int(request, 'workspace_id')
+
     def _impl():
-        session = db.session
-
-        # 确定知识库
-        workspace_id = _query_int(request, 'workspace_id')
-        if workspace_id is not None:
-            workspace = session.query(Workspace).filter(Workspace.id == workspace_id).first()
-            if not workspace:
-                return api_response(None, 404, '知识库不存在')
-        else:
-            workspace = session.query(Workspace).order_by(Workspace.id.asc()).first()
-            if not workspace:
-                return api_response([])
-
-        # 查询该知识库的全部文章（不含虚拟根；正文不进树响应，defer 掉最大列）
-        posts = session.query(Post).options(defer(Post.content)).filter(
-            Post.id != ROOT_ID, Post.workspace_id == workspace.id
-        ).all()
-
-        # view_count 随行加载（同一事务快照内与单独回查等值），不再批量重查
-
-        # 构建 parent_map 和 slug_map（内存计算，零额外查询）
-        post_by_id = {post.id: post for post in posts}
-        slug_cache = {}
-
-        def build_slug_in_memory(post_id):
-            if post_id in slug_cache:
-                return slug_cache[post_id]
-            parts = []
-            current_id = post_id
-            while current_id and current_id != ROOT_ID:
-                p = post_by_id.get(current_id)
-                if not p:
-                    break
-                parts.insert(0, p.name)
-                current_id = p.parent_id
-            slug = '/' + '/'.join(parts) if parts else ''
-            slug_cache[post_id] = slug
-            return slug
-
-        # 构建 post_map
-        post_map = {}
-        for post in posts:
-            post_dict = post.to_tree_dict()
-            post_dict['slug'] = build_slug_in_memory(post.id)
-            post_map[post.id] = post_dict
-
-        # 组装树结构（view_count 等概览字段已在 to_tree_dict 内随行带出）
-        tree = []
-        for post in posts:
-            post_dict = post_map[post.id]
-            if post.parent_id == ROOT_ID or post.parent_id is None:
-                tree.append(post_dict)
-            else:
-                parent = post_map.get(post.parent_id)
-                if parent:
-                    parent.setdefault('children', []).append(post_dict)
-
-        # 顶级按知识库的 children_order 排序
-        root_order = workspace._parse_children_order()
-        if root_order:
-            id_to_root = {r['id']: r for r in tree}
-            tree = [id_to_root[i] for i in root_order if i in id_to_root] + [node for node in tree if node['id'] not in root_order]
-
-        def sort_children(node):
-            order = node.get('children_order', [])
-            if order and node.get('children'):
-                id_to_child = {c['id']: c for c in node['children']}
-                node['children'] = [id_to_child[i] for i in order if i in id_to_child] + [child for child in node['children'] if child['id'] not in order]
-            for child in node.get('children', []):
-                sort_children(child)
-
-        for root in tree:
-            sort_children(root)
-
+        workspace, tree = load_workspace_tree(workspace_id)
+        if workspace is None and workspace_id is not None:
+            return api_response(None, 404, '知识库不存在')
         response = api_response(tree)
-        response.headers['X-Tree-Revision'] = str(workspace.revision)
+        if workspace is not None:
+            response.headers['X-Tree-Revision'] = str(workspace.revision)
         return response
     return await run_db(_impl)
+
+
+def load_workspace_tree(workspace_id):
+    session = db.session
+
+    # 确定知识库
+    if workspace_id is not None:
+        workspace = session.query(Workspace).filter(Workspace.id == workspace_id).first()
+        if not workspace:
+            return None, []
+    else:
+        workspace = session.query(Workspace).order_by(Workspace.id.asc()).first()
+        if not workspace:
+            return None, []
+
+    # 查询该知识库的全部文章（不含虚拟根；正文不进树响应，defer 掉最大列）
+    posts = session.query(Post).options(defer(Post.content)).filter(
+        Post.id != ROOT_ID, Post.workspace_id == workspace.id
+    ).all()
+
+    # view_count 随行加载（同一事务快照内与单独回查等值），不再批量重查
+
+    # 构建 parent_map 和 slug_map（内存计算，零额外查询）
+    post_by_id = {post.id: post for post in posts}
+    slug_cache = {}
+
+    def build_slug_in_memory(post_id):
+        if post_id in slug_cache:
+            return slug_cache[post_id]
+        parts = []
+        current_id = post_id
+        while current_id and current_id != ROOT_ID:
+            p = post_by_id.get(current_id)
+            if not p:
+                break
+            parts.insert(0, p.name)
+            current_id = p.parent_id
+        slug = '/' + '/'.join(parts) if parts else ''
+        slug_cache[post_id] = slug
+        return slug
+
+    # 构建 post_map
+    post_map = {}
+    for post in posts:
+        post_dict = post.to_tree_dict()
+        post_dict['slug'] = build_slug_in_memory(post.id)
+        post_map[post.id] = post_dict
+
+    # 组装树结构（view_count 等概览字段已在 to_tree_dict 内随行带出）
+    tree = []
+    for post in posts:
+        post_dict = post_map[post.id]
+        if post.parent_id == ROOT_ID or post.parent_id is None:
+            tree.append(post_dict)
+        else:
+            parent = post_map.get(post.parent_id)
+            if parent:
+                parent.setdefault('children', []).append(post_dict)
+
+    # 顶级按知识库的 children_order 排序
+    root_order = workspace._parse_children_order()
+    if root_order:
+        id_to_root = {r['id']: r for r in tree}
+        tree = [id_to_root[i] for i in root_order if i in id_to_root] + [node for node in tree if node['id'] not in root_order]
+
+    def sort_children(node):
+        order = node.get('children_order', [])
+        if order and node.get('children'):
+            id_to_child = {c['id']: c for c in node['children']}
+            node['children'] = [id_to_child[i] for i in order if i in id_to_child] + [child for child in node['children'] if child['id'] not in order]
+        for child in node.get('children', []):
+            sort_children(child)
+
+    for root in tree:
+        sort_children(root)
+
+    return workspace, tree
 
 
 def _post_detail(session, post, view_value=None):
@@ -600,6 +609,8 @@ def create_post_data(data, ip, *, commit=True):
     parent = None
     if parent_id != ROOT_ID:
         parent = session.query(Post).filter(Post.id == parent_id).first()
+        if parent is None:
+            return api_response(None, 400, '父文章不存在')
 
     level = 0
     if parent is not None:
@@ -657,7 +668,10 @@ def create_post_data(data, ip, *, commit=True):
         'name': post.name,
         'slug': post.slug,
         'workspace_id': post.workspace_id,
+        'parent_id': post.parent_id,
         'level': post.level,
+        'status': post.status,
+        'revision': post.revision,
         'created_at': _iso(post.created_at)
     }, 201, '创建成功')
 
@@ -887,7 +901,7 @@ async def update_post_by_slug(slug: str, request: Request):
     return await run_db(_impl)
 
 
-def _delete_post(session, post, recursive, ip, actor):
+def _delete_post(session, post, recursive, ip, actor, *, revision=None, require_leaf=False, commit=True):
     """删除文章公共逻辑（ID 与 slug 两个入口共用）"""
     from app.mindmap.services import lock_resource_deletion, unlink_post_maps
     # 在任何 UPDATE 前与图谱关联取得同一资源锁；SQLite 先保留 writer，
@@ -895,6 +909,12 @@ def _delete_post(session, post, recursive, ip, actor):
     lock_resource_deletion(Workspace, [post.workspace_id])
     _lock_workspace(session, post.workspace_id)
     session.refresh(post)
+    if post.id == ROOT_ID or post.system_key is not None:
+        return api_response(None, 403, '系统文章不能删除')
+    if revision is not None and revision != post.revision:
+        return api_response(None, 409, '文章已被修改，请读取最新版本后重试')
+    if require_leaf and not recursive and session.query(Post.id).filter(Post.parent_id == post.id).first():
+        return api_response(None, 409, '文章包含子文章。删除整棵子树须显式指定 recursive=true')
     # Detach links before any PostgreSQL ON DELETE SET NULL runs, preserving a
     # revision and audit entry for every affected active map in this transaction.
     deleted_post_ids = [post.id]
@@ -902,8 +922,10 @@ def _delete_post(session, post, recursive, ip, actor):
         pending = [post.id]
         while pending:
             parent_to_delete = pending.pop()
-            children_to_delete = session.query(Post.id).filter(
+            children_to_delete = session.query(Post.id, Post.system_key).filter(
                 Post.parent_id == parent_to_delete).all()
+            if any(child.system_key is not None for child in children_to_delete):
+                return api_response(None, 403, '子树包含受保护的系统文章，不能递归删除')
             child_ids = [child.id for child in children_to_delete]
             deleted_post_ids.extend(child_ids)
             pending.extend(child_ids)
@@ -946,7 +968,8 @@ def _delete_post(session, post, recursive, ip, actor):
     session.delete(post)
     log_action('delete', 'post', post.id, {'title': post.title, 'recursive': recursive},
                ip_address=ip)
-    session.commit()
+    if commit:
+        session.commit()
 
     return api_response(None, 200, '删除成功')
 
@@ -1022,53 +1045,58 @@ async def reorder_children(request: Request):
     """
     data = await _json_body(request)
 
-    def _impl():
-        session = db.session
+    return await run_db(reorder_articles_data, data)
 
-        parent_id = data.get('parent_id', ROOT_ID)
-        new_order = data.get('children_order', [])
-        if not isinstance(new_order, list) or any(isinstance(item, bool) or not isinstance(item, int) for item in new_order) or len(set(new_order)) != len(new_order):
-            return api_response(None, 400, 'children_order 必须为不重复的整数数组')
-        if parent_id == ROOT_ID:
-            workspace_id = data.get('workspace_id')
-            owner = session.get(Workspace, workspace_id) if workspace_id else session.query(Workspace).order_by(Workspace.id).first()
-            if owner is None:
-                return api_response(None, 404, '知识库不存在')
-            workspace_id = owner.id
-        else:
-            owner = session.get(Post, parent_id)
-            if owner is None or owner.id == 0:
-                return api_response(None, 404, '父节点不存在')
-            workspace_id = owner.workspace_id
-        _lock_workspace(session, workspace_id)
-        session.refresh(owner)
-        mutation_id = data.get('mutation_id')
-        fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        if mutation_id is not None:
-            if not isinstance(mutation_id, str) or not 8 <= len(mutation_id) <= 64:
-                return api_response(None, 400, 'mutation_id 必须为8..64字符')
-            receipt = session.get(BlogMutation, mutation_id)
-            if receipt:
-                return api_response(receipt.result, 200, '排序更新成功') if receipt.fingerprint == fingerprint else api_response(None, 409, 'mutation_id 已被其他内容使用')
-        siblings = session.query(Post.id).filter(Post.workspace_id == workspace_id, Post.id != 0)
-        siblings = siblings.filter(or_(Post.parent_id == 0, Post.parent_id.is_(None))) if parent_id == 0 else siblings.filter(Post.parent_id == parent_id)
-        if {row.id for row in siblings} != set(new_order):
-            return api_response(None, 409, '同级文章已变化，请刷新树后重试排序')
-        expected = data.get('revision', owner.revision)
-        if isinstance(expected, bool) or not isinstance(expected, int):
-            return api_response(None, 400, 'revision 必须为整数')
-        model = type(owner)
-        changed = session.execute(update(model).where(model.id == owner.id, model.revision == expected)
-            .values(revision=expected + 1, children_order=json.dumps(new_order))
-            .execution_options(synchronize_session=False))
-        if changed.rowcount != 1:
-            return api_response(None, 409, '排序已被修改，请刷新树后重试')
-        result = {'revision': expected + 1, 'children_order': new_order}
-        if mutation_id:
-            session.add(BlogMutation(mutation_id=mutation_id, fingerprint=fingerprint, result=result))
+
+def reorder_articles_data(data, *, commit=True):
+    session = db.session
+
+    parent_id = data.get('parent_id', ROOT_ID)
+    new_order = data.get('children_order', [])
+    if not isinstance(new_order, list) or any(isinstance(item, bool) or not isinstance(item, int) for item in new_order) or len(set(new_order)) != len(new_order):
+        return api_response(None, 400, 'children_order 必须为不重复的整数数组')
+    if parent_id == ROOT_ID:
+        workspace_id = data.get('workspace_id')
+        owner = session.get(Workspace, workspace_id) if workspace_id else session.query(Workspace).order_by(Workspace.id).first()
+        if owner is None:
+            return api_response(None, 404, '知识库不存在')
+        workspace_id = owner.id
+    else:
+        owner = session.get(Post, parent_id)
+        if owner is None or owner.id == 0:
+            return api_response(None, 404, '父节点不存在')
+        workspace_id = owner.workspace_id
+        if data.get('workspace_id') is not None and data['workspace_id'] != workspace_id:
+            return api_response(None, 400, '父文章不属于该知识库')
+    _lock_workspace(session, workspace_id)
+    session.refresh(owner)
+    mutation_id = data.get('mutation_id')
+    fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if mutation_id is not None:
+        if not isinstance(mutation_id, str) or not 8 <= len(mutation_id) <= 64:
+            return api_response(None, 400, 'mutation_id 必须为8..64字符')
+        receipt = session.get(BlogMutation, mutation_id)
+        if receipt:
+            return api_response(receipt.result, 200, '排序更新成功') if receipt.fingerprint == fingerprint else api_response(None, 409, 'mutation_id 已被其他内容使用')
+    siblings = session.query(Post.id).filter(Post.workspace_id == workspace_id, Post.id != 0)
+    siblings = siblings.filter(or_(Post.parent_id == 0, Post.parent_id.is_(None))) if parent_id == 0 else siblings.filter(Post.parent_id == parent_id)
+    if {row.id for row in siblings} != set(new_order):
+        return api_response(None, 409, '同级文章已变化，请刷新树后重试排序')
+    expected = data.get('revision', owner.revision)
+    if isinstance(expected, bool) or not isinstance(expected, int):
+        return api_response(None, 400, 'revision 必须为整数')
+    model = type(owner)
+    changed = session.execute(update(model).where(model.id == owner.id, model.revision == expected)
+        .values(revision=expected + 1, children_order=json.dumps(new_order))
+        .execution_options(synchronize_session=False))
+    if changed.rowcount != 1:
+        return api_response(None, 409, '排序已被修改，请刷新树后重试')
+    result = {'revision': expected + 1, 'children_order': new_order}
+    if mutation_id:
+        session.add(BlogMutation(mutation_id=mutation_id, fingerprint=fingerprint, result=result))
+    if commit:
         session.commit()
-        return api_response(result, 200, '排序更新成功')
-    return await run_db(_impl)
+    return api_response(result, 200, '排序更新成功')
 
 
 @router.get('/audit-logs')

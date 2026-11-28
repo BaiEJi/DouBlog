@@ -126,7 +126,7 @@ backend/
 
 - `init_db` 启动顺序：**存量表 RENAME（必须先于 create_all，否则 create_all 先建空新表导致 RENAME 永不触发）** → `create_all` → 逐模块 `ensure_migrations(engine)` 列级钩子 → 播种虚拟根
 - RENAME 条件：旧表存在且新表不存在 → `ALTER TABLE 旧 RENAME TO 新`（SQLite/PG 同语法；旧索引随表改名保留，功能等价）
-- 知识库幂等迁移（`app/blog/services/migrations.py::ensure_migrations`）：blog_posts 缺 `workspace_id`/`last_viewed_at` 列补列建索引；无知识库时建"默认知识库"并拷贝虚拟根 `children_order`；NULL 归属全部回填默认库
+- 知识库幂等迁移（`app/blog/services/migrations.py::ensure_migrations`）：blog_posts 缺 `workspace_id`/`last_viewed_at` 列补列建索引；无知识库时建"默认知识库"并拷贝虚拟根 `children_order`；NULL 归属全部回填默认库。Post、Workspace 的可空 `system_key` 各有唯一索引。迁移完成后，每次启动在当前数据库中识别或补种「Agent手册」和《语法完全指南》，正文种子为 `agent_handbook.md`。系统对象身份与名称、标题独立；HTTP/MCP 删除共用保护校验。
 
 - 配置中心幂等回填（`app/confcenter/migrations.py::ensure_migrations`）：`create_all` 建立 `confcenter_namespaces` 后，从已有 `confcenter_entries` 登记所有缺失 namespace；不改动原 KV，独立空空间在重启后仍保留。
 - 配置中心 entries 白名单排序（2026-10-24，`app/confcenter/routes.py`）：`sort_by`（key/type/data/updated_at 固定映射 SQLAlchemy 列对象，不拼 SQL）+ `sort_order`（asc/desc）可选参数；未传保留旧 `namespace ASC, key ASC` 顺序与响应结构；排序在 SQL 端 offset/limit 之前（覆盖过滤后完整结果集），同值以 namespace ASC/key ASC 稳定兜底，updated_at 双向 NULLS LAST（SQLAlchemy `nulls_last`），PG 文本列显式 `COLLATE "C"`、SQLite BINARY；无 schema 迁移/新索引。专项测试 `tests/confcenter/test_sorting.py`（SQLite 12 例）与 `test_sorting_pg.py`（pgserver 真实临时 PostgreSQL 1 例——证明排序 SQL 不依赖 SQLite 方言）。
@@ -435,6 +435,8 @@ FastAPI 无代理概念）：配置内存快照（版本化，管理端改动 re
 门户 MCP 写工具通过 `app/shared/mcp_write.py` 接入。模块可使用同事务写入回执，也可沿用已有的领域事务或状态设置接口。测试覆盖逐工具写入、重试、版本冲突、网页数据一致性和权限隔离。
 
 门户模块通过各自的 `mcp_api.py` 注册领域工具。`app/shared/mcp_read.py` 统一只读工具的输入配置、分页和错误转换，模块定义各自的业务查询与返回字段。`tests/confcenter/test_mcp_portal_modules.py` 验证全量工具发现和调用、模块令牌隔离、已关闭工具及凭据字段投影。
+
+工具改名时可在模块声明旧名别名。配置目录和 `tools/list` 展示正式名称。旧名调用解析到正式工具，共用输入校验和开关。只有旧开关记录时沿用旧值，写入正式名称的配置优先。
 
 订阅模块的 `app/subs/mcp_api.py` 组合查询和写入，`app/subs/service.py` 供 REST 与 MCP 共用。`tests/subs/test_subs_mcp.py` 验证模块令牌隔离、开关、同步数据、统计口径、订阅修改版本和并发重试。
 

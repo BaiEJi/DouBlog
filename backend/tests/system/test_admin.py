@@ -62,7 +62,7 @@ def test_database_status(client, auth_headers):
     data = r.json()['data']
     assert data['backend'] == 'sqlite'
     assert 'postgres' in data
-    assert data['counts']['posts'] == 0
+    assert data['counts']['posts'] == 1  # 新库的 Agent 手册指南
 
 
 def test_admin_requires_auth(client):
@@ -194,13 +194,14 @@ def test_real_switch_roundtrip(client, auth_headers, pg, app):
     with open(db_config_path(), encoding='utf-8') as f:
         assert _json.load(f)['backend'] == 'postgres'
 
-    # 3. 模拟重启：新 app 绑定 PG —— 空库自动播种（1 默认知识库 / 0 文章），sqlite 数据不动
+    # 3. 模拟重启：新 app 绑定 PG，初始化默认知识库和 Agent 手册，原 SQLite 数据保持独立。
     from app.main import create_app
     from fastapi.testclient import TestClient
     pg_app = create_app()
     with TestClient(pg_app) as c:
         wss = c.get('/api/workspaces', headers=auth_headers).json()['data']
-        assert len(wss) == 1 and wss[0]['name'] == '默认知识库' and wss[0]['post_count'] == 0
+        assert [(ws['name'], ws['post_count']) for ws in wss] == [('默认知识库', 0), ('Agent手册', 1)]
+        assert wss[1]['protected']
         tree = c.get('/api/posts/tree', headers=auth_headers).json()['data']
         assert tree == []
         # PG 上写一篇（空库自增，无序列问题）

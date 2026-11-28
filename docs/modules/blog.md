@@ -7,7 +7,7 @@
 
 ## MCP 接入
 
-在配置中心为本模块启用工具并签发令牌，再连接 `/mcp/blog`。查找文章、日记、书签和资产，并分段读取资料正文。写入工具支持保存文章草稿、日记、书签和文本资产。[MCP 工具清单](../../api.md#mcp-模块目录)
+在配置中心为本模块启用工具并签发令牌，再连接 `/mcp/blog`。Agent 可先调用 `get_agent_handbook` 读取 Markdown 指南，再用 `list_workspaces`、`get_workspace_tree` 取知识库及文章版本。用 `read_knowledge_batch` 一次读取最多 50 篇文章，长正文可通过 `read_knowledge` 续读。原有 `read_articles` 调用仍使用批量读取的同一开关。文章和知识库可以保存或删除，`reorder_articles` 排列顶级或任意父文章下的同级文章。资料检索、日记、书签与资产工具继续可用。[MCP 工具清单](../../api.md#mcp-模块目录)
 
 ## 1. 功能概述
 
@@ -88,6 +88,8 @@
 
 另有 `blog_post_links`（来源ID+目标文本的反链投影）和 `blog_mutations`（排序请求指纹/成功结果收据），由create_all建表。
 
+启动时用知识库和文章独立的 `system_key` 唯一索引定位「Agent手册」及《语法完全指南》。缺失时创建，首次遇到已有同名库和指南时登记为系统对象，保留已有文章正文。返回对象用 `protected` 标识删除保护，后端拒绝直接删除系统库、系统文章及包含系统文章的递归删除。
+
 ---
 
 ## 3. API 契约（`routes/*.py`）
@@ -105,8 +107,8 @@
 | `GET /api/posts/path/{slug}` | path: 完整路径（兼容旧版；先按 slug 列查，miss 后逐级按 name+parent 解析） | 同详情（计浏览） | 404 |
 | `POST /api/posts` | body: `title`✅、`name`✅（或从 `slug` 末段解析）、`content`/`summary`/`workspace_id`（缺省默认库）/`parent_id`（缺省/0=顶级）/`status`/`is_top`/`tags`；坏/非 dict body 按空处理 | 201 + `{id,title,name,slug,workspace_id,level,created_at}`；创建即算 slug 并追加到父（或库）children_order | 400 标题不能为空 / 知识库不存在 / 英文名不能为空 / 英文名格式无效 / 该英文名已被使用（库内）/ 父文章已达最大层级限制（最多3层）/ 父文章不属于该知识库 |
 | `PUT /api/posts/id/{id}`、`PUT /api/posts/slug/{name}` | body 部分更新：`title/content/summary/status/is_top/tags/name/parent_id`；可选 `revision`（过期409，共用 `_update_post`） | 200 + `{id,title,name,slug,level,parent_id,revision,updated_at}`；改 name 级联子孙 slug；改 parent_id 从旧父（或库）order 移除、追加新父、级联子树 slug | 404；400 格式无效 / 已被使用 / 不能将自己设为父文章 / 父文章不存在 / 父文章已达最大层级限制 / 不能跨知识库移动文章 / 不能选择自己的子孙文章作为父文章 |
-| `DELETE /api/posts/id/{id}?recursive=1`、`DELETE /api/posts/slug/{name}?recursive=1` | recursive 缺省 = 子文章提升为顶级（parent_id=0、level=0、追加库 order）；`=1` 递归删子孙 | 200 删除成功；同时从父（或库）children_order 移除 | 404 |
-| `PUT /api/posts/reorder` | body: `parent_id`（0=库顶级）、`workspace_id`（parent_id=0 时用，缺省 id 最小库）、`children_order`（完整且不重复的兄弟id数组）、可选 `revision/mutation_id` | 200 + `{revision,children_order}`，同请求可幂等重放 | 404 知识库不存在 / 父节点不存在；409 兄弟集或版本冲突 |
+| `DELETE /api/posts/id/{id}?recursive=1`、`DELETE /api/posts/slug/{name}?recursive=1` | recursive 缺省 = 子文章提升为顶级（parent_id=0、level=0、追加库 order）；`=1` 递归删子孙 | 200 删除成功；同时从父（或库）children_order 移除 | 403 系统文章（含递归子树）；404 |
+| `PUT /api/posts/reorder` | body: `parent_id`（0=库顶级）、`workspace_id`（顶级缺省 id 最小库，子级传入时必须与父文章所属库一致）、`children_order`（完整且不重复的兄弟id数组）、可选 `revision/mutation_id` | 200 + `{revision,children_order}`，同请求可幂等重放 | 400 归属库不匹配；404 知识库不存在 / 父节点不存在；409 兄弟集或版本冲突 |
 | `GET /api/posts/audit-logs` | query: `page`/`page_size` | `items`（action/resource_type/resource_id/detail/ip_address/created_at）倒序分页 | — |
 | `GET /api/posts/recent?limit=` | limit 默认 10、上限 50 | `last_viewed_at` 倒序、跨库、仅 published、**无 content**，附 `workspace_name` | — |
 | `GET /api/posts/id/{id}/backlinks` | — | 同库PostLink投影 `[[...]]` 指向该文章的列表（不扫描全库正文） `{items:[{id,title,name,summary}], total}`；寻址 = `[[name]]`/`[[标题]]`/`[[x\|alias]]`，先 name 后 title 精确匹配（与前端渲染规则一致） | 404 |
@@ -117,8 +119,8 @@
 |---|---|
 | `GET /api/workspaces` | id 升序 + 每库 `post_count`（排除虚拟根） |
 | `POST /api/workspaces` | `{name}` 必填（strip 后非空）、全局唯一；`description` 可选；201 + 库对象（post_count=0）；写审计 |
-| `PUT /api/workspaces/{id}` | 改名（唯一性/非空校验）/描述；200；写审计 |
-| `DELETE /api/workspaces/{id}` | 保护：库下有文章 → 400（`知识库下仍有 N 篇文章…`）；最后一个库 → 400（`至少保留一个知识库`）；200 删除成功 |
+| `PUT /api/workspaces/{id}` | 改名（唯一性/非空校验）/描述；可带 `revision`，过期返回 409；成功递增版本并写审计 |
+| `DELETE /api/workspaces/{id}` | 系统库 → 403；有文章、思维导图或仅剩最后一个库 → 400；200 删除成功 |
 
 ### 3.3 图片 `routes/images.py`（prefix `/api/images`）
 

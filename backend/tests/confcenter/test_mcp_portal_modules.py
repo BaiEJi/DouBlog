@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 ADMIN = '/api/confcenter/mcp'
 SECRET = 'fixture-sensitive-value'
 TOOLS = {
-    'blog': {'search_knowledge', 'read_knowledge', 'list_diary_journals'},
+    'blog': {'search_knowledge', 'read_knowledge', 'read_knowledge_batch', 'list_diary_journals',
+             'get_agent_handbook', 'list_workspaces', 'get_workspace_tree'},
     'mindmap': {'search_maps', 'read_map_outline'},
     'practice': {'search_problems', 'read_problem'},
     'gamemap': {'search_games', 'list_chapters', 'get_chapter_brief'},
@@ -23,7 +24,8 @@ TOOLS = {
     'devtoolbox': {'compute_text_hash', 'convert_text_encoding'},
 }
 WRITES = {
-    'blog': {'save_article', 'save_diary', 'save_bookmark', 'save_asset'},
+    'blog': {'save_article', 'save_diary', 'save_bookmark', 'save_asset',
+             'delete_article', 'save_workspace', 'delete_workspace', 'reorder_articles'},
     'mindmap': {'create_map', 'rename_map', 'add_map_node'},
     'practice': {'create_problem', 'update_problem', 'record_review'},
     'gamemap': {'save_game', 'save_chapter'},
@@ -161,9 +163,13 @@ def test_all_portal_modules_discover_and_execute_on_scoped_tokens(app, auth_head
             assert {tool['name'] for tool in listed} == names
 
         cases = [
+            ('blog', 'get_agent_handbook', {}, 'content'),
+            ('blog', 'list_workspaces', {}, 'items'),
+            ('blog', 'get_workspace_tree', {'workspace_id': 1}, 'tree'),
             ('blog', 'search_knowledge', {'keyword': '测试资料'}, 'items'),
             ('blog', 'search_knowledge', {'kind': 'diary', 'keyword': '日记目标'}, 'items'),
             ('blog', 'read_knowledge', {'kind': 'post', 'id': ids['post']}, 'content'),
+            ('blog', 'read_knowledge_batch', {'ids': [ids['post']]}, 'items'),
             ('blog', 'list_diary_journals', {}, 'items'),
             ('mindmap', 'search_maps', {'keyword': '提纲'}, 'items'),
             ('mindmap', 'read_map_outline', {'map_id': ids['map'], 'page': 2, 'page_size': 1}, 'items'),
@@ -254,7 +260,9 @@ def test_portal_write_tools_persist_and_retry(app, auth_headers, monkeypatch):
                 assert _call(client, module, tokens[module], tool_name, **args) == result
             return result
 
-        post = invoke('blog', 'save_article', title='新稿', name='written-via-mcp', content='    正文\n')
+        ws = invoke('blog', 'save_workspace', name='验收知识库')
+        post = invoke('blog', 'save_article', title='新稿', name='written-via-mcp', content='    正文\n',
+                      workspace_id=ws['id'])
         saved = client.get(f"/api/posts/id/{post['id']}", headers=auth_headers).json()['data']
         assert saved['title'] == '新稿' and saved['content'] == '    正文\n'
         conflict = _rpc(client, 'blog', tokens['blog'], 'tools/call', name='save_article',
@@ -264,6 +272,10 @@ def test_portal_write_tools_persist_and_retry(app, auth_headers, monkeypatch):
         article = _call(client, 'blog', tokens['blog'], 'save_article', id=post['id'], revision=saved['revision'],
                         title='最新版', mutation_id='article-edit-QA')
         assert article['revision'] == saved['revision'] + 1
+        order = invoke('blog', 'reorder_articles', workspace_id=ws['id'], revision=ws['revision'],
+                       children_order=[post['id']])
+        assert invoke('blog', 'delete_article', id=post['id'], revision=article['revision'])['deleted']
+        assert invoke('blog', 'delete_workspace', id=ws['id'], revision=order['revision'])['deleted']
         diary = invoke('blog', 'save_diary', content='日记写入', entry_date='2026-11-28', journal_id=ids['journal'])
         assert _call(client, 'blog', tokens['blog'], 'save_diary', id=diary['id'], revision=diary['revision'],
                      content='日记更新', mutation_id='diary-edit-QA')['revision'] == diary['revision'] + 1

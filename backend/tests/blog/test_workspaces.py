@@ -30,9 +30,10 @@ def test_default_workspace_auto_created(client, auth_headers):
     _mk_post(client, auth_headers, 'P', 'ws-default-post')
     wss = _ws(client, auth_headers)
 
-    assert len(wss) == 1
+    assert len(wss) == 2
     assert wss[0]['name'] == '默认知识库'
     assert wss[0]['post_count'] == 1
+    assert wss[1]['name'] == 'Agent手册' and wss[1]['protected'] and wss[1]['post_count'] == 1
 
 
 def test_tree_defaults_to_first_workspace(client, auth_headers):
@@ -89,13 +90,11 @@ def test_delete_nonempty_workspace_rejected(client, auth_headers):
     assert '篇文章' in r.json()['message']
 
 
-def test_delete_last_workspace_rejected(client, auth_headers):
-    wss = _ws(client, auth_headers)
-    assert len(wss) == 1  # 只有默认库
-
-    r = client.delete(f"/api/workspaces/{wss[0]['id']}", headers=auth_headers)
-
-    assert r.status_code == 400
+def test_managed_workspace_survives_deletion_of_default(client, auth_headers):
+    default, handbook = _ws(client, auth_headers)
+    assert client.delete(f"/api/workspaces/{default['id']}", headers=auth_headers).status_code == 200
+    assert client.delete(f"/api/workspaces/{handbook['id']}", headers=auth_headers).status_code == 403
+    assert [row['id'] for row in _ws(client, auth_headers)] == [handbook['id']]
 
 
 def test_workspace_requires_auth(client):

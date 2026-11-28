@@ -1,6 +1,6 @@
 """业务模块通过 mcp_provider 声明工具。配置中心负责开放策略、令牌和传输。"""
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel
 
@@ -22,6 +22,7 @@ class McpProvider:
     tools: Mapping[str, McpTool]
     execute: Callable
     initially_enabled: frozenset[str] = frozenset()
+    tool_aliases: Mapping[str, str] = field(default_factory=dict)
 
 
 def mcp_modules(app) -> dict[str, McpProvider]:
