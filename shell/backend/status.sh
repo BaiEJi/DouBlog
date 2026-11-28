@@ -5,7 +5,8 @@ PORT=60100
 
 echo "=== Backend Status ==="
 if command -v lsof >/dev/null 2>&1; then
-    PID=$(lsof -t -i:$PORT 2>/dev/null | head -1)
+    # 只取监听进程：不带 -sTCP:LISTEN 会把连到该端口的客户端也算进来
+    PID=$(lsof -t -iTCP:$PORT -sTCP:LISTEN 2>/dev/null | head -1)
 elif command -v ss >/dev/null 2>&1; then
     PID=$(ss -tlnp 2>/dev/null | grep ":$PORT" | grep -i LISTEN | grep -oP '(?<=pid=)[0-9]+' | head -1)
 else
