@@ -1,3 +1,4 @@
+import { createUuid } from '../shared/uuid.js'
 import { apiFetch } from '@/shared/client'
 
 const PREFIX = '/api/mindmap'
@@ -16,7 +17,6 @@ async function request(path, options = {}) {
   return body.data
 }
 
-const mutation = () => crypto.randomUUID()
 const json = (method, body) => ({ method, body: JSON.stringify(body) })
 const query = values => {
   const search = new URLSearchParams()
@@ -26,16 +26,16 @@ const query = values => {
 
 export const listMaps = filters => request(`/maps${query(filters || {})}`)
 export const getMap = id => request(`/maps/${id}`)
-export const createMap = body => request('/maps', json('POST', { ...body, mutation_id: mutation() }))
-export const updateMap = (id, body) => request(`/maps/${id}`, json('PATCH', { ...body, mutation_id: mutation() }))
+export const createMap = body => request('/maps', json('POST', { ...body, mutation_id: createUuid() }))
+export const updateMap = (id, body) => request(`/maps/${id}`, json('PATCH', { ...body, mutation_id: createUuid() }))
 export const saveDocument = (id, body) => request(`/maps/${id}/document`, json('PUT', body))
-export const deleteMap = (id, revision) => request(`/maps/${id}`, json('DELETE', { revision, mutation_id: mutation() }))
-export const duplicateMap = (id, revision, name) => request(`/maps/${id}/duplicate`, json('POST', { revision, name, mutation_id: mutation() }))
+export const deleteMap = (id, revision) => request(`/maps/${id}`, json('DELETE', { revision, mutation_id: createUuid() }))
+export const duplicateMap = (id, revision, name) => request(`/maps/${id}/duplicate`, json('POST', { revision, name, mutation_id: createUuid() }))
 export const exportMap = id => request(`/maps/${id}/export`)
-export const importMap = body => request('/import', json('POST', { ...body, mutation_id: mutation() }))
+export const importMap = body => request('/import', json('POST', { ...body, mutation_id: createUuid() }))
 export const listVersions = (id, page = 1) => request(`/maps/${id}/versions${query({ page, page_size: 30 })}`)
 export const getVersion = (id, revision) => request(`/maps/${id}/versions/${revision}`)
-export const restoreVersion = (id, revision, version) => request(`/maps/${id}/restore`, json('POST', { revision, version, mutation_id: mutation() }))
+export const restoreVersion = (id, revision, version) => request(`/maps/${id}/restore`, json('POST', { revision, version, mutation_id: createUuid() }))
 
 async function blogRequest(path) {
   const response = await apiFetch(path)

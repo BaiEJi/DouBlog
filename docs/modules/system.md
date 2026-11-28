@@ -65,7 +65,7 @@ AuthGate 共用去重校验与身份命名空间，只有401视为登录失效�
 - `PUT /api/home/layout`：groups整体替换；现代客户端带revision、mutation_id。
 - `DELETE /api/home/layout`：可带revision、mutation_id的JSON体，清布局并递增revision。
 
-SQL条件更新版本、分组/卡片替换、幂等回执在同一事务。相同mutation与相同请求重试返回首次结果；复用ID但改变内容409；旧revision409，不能覆盖重置后的状态。保留不传revision的旧客户端兼容写入。前端保存协调器串行确认，reset先建立队列屏障；失败保留输入。
+SQL条件更新版本、分组/卡片替换、幂等回执在同一事务。相同mutation与相同请求重试返回首次结果；复用ID但改变内容409；旧revision409，不能覆盖重置后的状态。保留不传revision的旧客户端兼容写入。前端保存协调器串行确认，reset先建立队列屏障；失败保留输入。通过普通 HTTP 访问时，保存和重置使用共享 UUID 工具生成变更 ID。
 
 GET使用一条outer join读取revision、分组与卡片，确保它们属于同一已提交快照，避免多条SELECT在并发写入时混合内容与版本。
 

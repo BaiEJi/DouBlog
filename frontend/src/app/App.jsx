@@ -11,7 +11,7 @@
  * - 认证超时/网络失败/5xx/坏 JSON 归为 unavailable（重试路径），仅 401 视为未登录。
  */
 import { lazy, Suspense, useState, useEffect, useCallback, useSyncExternalStore } from 'react'
-import { BrowserRouter, Routes, Route, useLocation, Navigate, Link } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, useLocation, Navigate, Link, matchPath } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from '../shared/queryClient'
 import { checkSession } from '../shared/authSession'
@@ -136,7 +136,7 @@ function ModuleFrame({ dark, setDark, children }) {
   // Suspense 下移到内容区：懒加载挂起时公共壳保持可见（公开页/门户有自己的外壳与占位）
   const content = <Suspense fallback={<div className="min-h-screen bg-stone-50 dark:bg-[#100f0e]"><RouteLoading /></div>}>{children}</Suspense>
   if (!module || isPublicPath(pathname)) return content
-  return <ModuleShell key={module} module={module} dark={dark} setDark={setDark}>{content}</ModuleShell>
+  return <ModuleShell key={module} module={module} dark={dark} setDark={setDark} compactLeft={!!matchPath('/post/:id', pathname)}>{content}</ModuleShell>
 }
 
 function RouteBoundary({ children }) {

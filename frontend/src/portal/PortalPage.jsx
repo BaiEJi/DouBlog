@@ -11,6 +11,7 @@
  * - 头部「恢复默认」清空服务端布局回默认单组
  * 鼠标：拖动 6px 激活；拖完 120ms 内吞 click 防误跳转。
  */
+import { createUuid } from '../shared/uuid.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -485,7 +486,7 @@ export default function PortalPage({ dark, setDark }) {
     resetGuard.current = true; setResetting(true)
     try {
       await writer.current.flush()
-      const data = await resetHomeLayout({ revision: writer.current.getState().revision, mutation_id: crypto.randomUUID() })
+      const data = await resetHomeLayout({ revision: writer.current.getState().revision, mutation_id: createUuid() })
       writer.current.reset({ revision: data.revision })
       mutated.current = true; pendingLayout.current = null
       clearCache(); setGroups(defaultGroups()); setOverrides({}); setSaveStatus('saved')

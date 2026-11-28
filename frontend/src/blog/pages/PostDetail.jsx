@@ -1,7 +1,11 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { useParams, Link, useNavigate } from 'react-router-dom'
-import md, { renderMermaidDiagrams, applyWikiLinks, buildWikiMap } from '@/shared/md'
-import { API_BASE, apiFetch, prefetchPost, takeCachedPost, setCachedPost, invalidatePost } from '@/blog/api'
+import { createUuid } from '../../shared/uuid.js'
+import { lazy, Suspense, useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useParams, Link, useLocation, useNavigate } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { inputCls } from '@/shared/ui/kit'
+import { API_BASE, apiFetch, prefetchPost, takeCachedPost, setCachedPost, invalidatePost, invalidateWorkspaceTree, workspaceTreeOptions } from '@/blog/api'
+import { getDataEpoch } from '@/shared/dataEpoch'
+import { useWorkspaceNavigation, workspaceUrl } from '../useWorkspaceNavigation'
 // lightbox 自定义实现，替代 medium-zoom
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove } from '@dnd-kit/sortable'
@@ -15,6 +19,8 @@ const Icons = {
   clock: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>,
   chevron: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg>,
   chevronRight: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6"/></svg>,
+  expand: <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m6.5 7.5 3.5-3.5 3.5 3.5m-7 5 3.5 3.5 3.5-3.5"/></svg>,
+  collapse: <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m6.5 4.5 3.5 3.5 3.5-3.5m-7 11 3.5-3.5 3.5 3.5"/></svg>,
   doc: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>,
   folder: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>,
   pencil: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>,
@@ -123,75 +129,61 @@ function ContextMenu({ x, y, items, onClose }) {
   )
 }
 
-const treeLevelColors = [
-  'text-[#111] dark:text-[#eee] font-semibold', // level 0 - bold, strongest
-  'text-[#333] dark:text-[#ddd]',                // level 1
-  'text-[#666] dark:text-[#999]',                // level 2
-  'text-[#888] dark:text-[#777]',                // level 3+
-]
-
-function TreeNode({ node, activeId, level = 0, expandedMap, onToggle, onContextMenu }) {
+function TreeNode({ node, activeId, expandedMap, onToggle, onContextMenu, filtering }) {
   const isActive = node.id === activeId
-  const hasChildren = node.children && node.children.length > 0
-  const isDefaultExpanded = hasChildren && isAncestor(node, activeId)
-  const expanded = expandedMap[node.id] !== undefined ? expandedMap[node.id] : isDefaultExpanded
-  const levelColor = treeLevelColors[Math.min(level, treeLevelColors.length - 1)]
+  const hasChildren = Boolean(node.children?.length)
+  const expanded = hasChildren && (filtering || (expandedMap[node.id] ?? isAncestor(node, activeId)))
 
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: node.id,
+    disabled: filtering,
   })
 
   return (
     <div
-      ref={setNodeRef}
+      className="min-w-0"
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
-        opacity: isDragging ? 0.5 : 1,
+        position: isDragging ? 'relative' : undefined,
+        zIndex: isDragging ? 1 : undefined,
+        opacity: isDragging ? 0.65 : undefined,
       }}
-      {...attributes}
-      {...listeners}
     >
-      <Link
-        to={`/post/${node.id}`}
-        onPointerEnter={() => prefetchPost(node.id)}
-        onFocus={() => prefetchPost(node.id)}
-        onContextMenu={(e) => { e.preventDefault(); onContextMenu(e, node) }}
-        className={`flex items-center py-1.5 text-[13px] font-mono rounded-md transition-all duration-150 overflow-hidden whitespace-nowrap ${
+      <div ref={setNodeRef} {...listeners} onContextMenu={event => onContextMenu(event, node)}
+        className={`relative flex min-h-8 min-w-0 items-center gap-1 rounded-lg pl-1 pr-2 text-sm transition-colors ${
           isActive
-            ? `bg-black/5 dark:bg-white/10 text-[#111] dark:text-[#eee] ${level === 0 ? 'font-semibold' : 'font-medium'}`
-            : `${levelColor} hover:bg-black/[0.03] dark:hover:bg-white/[0.05] hover:text-[#111] dark:hover:text-[#eee]`
-        }`}
-        style={{ paddingLeft: `${12 + level * 16 + (level > 0 ? 10 : 0)}px`, paddingRight: '8px' }}
-      >
-        {/* 箭头区域：固定宽度，保证文字对齐 */}
-        <span className="w-5 shrink-0 flex items-center justify-center">
-          {hasChildren && (
-            <button
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggle(node.id) }}
-              className="p-0.5"
-            >
-              <span className={`block transition-transform duration-150 ${expanded ? '' : '-rotate-90'}`}>
-                {Icons.chevron}
-              </span>
-            </button>
-          )}
-        </span>
-        <span className="truncate ml-1">{node.title}</span>
-      </Link>
+            ? 'bg-amber-500/12 font-semibold text-amber-900 dark:bg-amber-400/14 dark:text-amber-200'
+            : 'text-stone-700 hover:bg-stone-100 dark:text-stone-200 dark:hover:bg-white/[0.06]'
+        }`}>
+        {isActive && <span aria-hidden="true" className="absolute left-0 h-4 w-0.5 rounded-full bg-amber-600 dark:bg-amber-400" />}
+        {hasChildren && !filtering ? (
+          <button type="button" aria-expanded={expanded} aria-label={`${expanded ? '折叠' : '展开'}${node.title}`}
+            className="grid h-6 w-5 shrink-0 place-items-center rounded-md text-stone-500 hover:bg-black/[0.06] dark:text-stone-400 dark:hover:bg-white/10"
+            onClick={() => onToggle(node.id, !expanded)}>
+            <span className={`transition-transform ${expanded ? '' : '-rotate-90'}`} aria-hidden="true">{Icons.chevron}</span>
+          </button>
+        ) : (
+          <span className="grid h-6 w-5 shrink-0 place-items-center text-stone-500 dark:text-stone-400" aria-hidden="true">
+            {hasChildren ? Icons.chevron : null}
+          </span>
+        )}
+        <Link to={`/post/${node.id}`} state={{ workspaceId: node.workspace_id }} title={node.title} aria-current={isActive ? 'page' : undefined} draggable={false}
+          onPointerEnter={() => prefetchPost(node.id)} onFocus={() => prefetchPost(node.id)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-md py-1 leading-5">
+          <span className={isActive ? 'shrink-0' : 'shrink-0 text-stone-500 dark:text-stone-400'} aria-hidden="true">
+            {hasChildren ? Icons.folder : Icons.doc}
+          </span>
+          <span className="line-clamp-2 wrap-anywhere">{node.title}</span>
+        </Link>
+      </div>
       {hasChildren && expanded && (
         <SortableContext items={node.children.map(c => c.id)} strategy={verticalListSortingStrategy}>
-          {node.children.map(child => (
-            <TreeNode
-              key={child.id}
-              node={child}
-              activeId={activeId}
-              level={level + 1}
-              expandedMap={expandedMap}
-              onToggle={onToggle}
-              onContextMenu={onContextMenu}
-            />
-          ))}
+          <div className="ml-2.5 space-y-0.5 border-l border-stone-200 pl-1 pt-0.5 dark:border-white/10">
+            {node.children.map(child => (
+              <TreeNode key={child.id} node={child} {...{ activeId, expandedMap, onToggle, onContextMenu, filtering }} />
+            ))}
+          </div>
         </SortableContext>
       )}
     </div>
@@ -203,6 +195,17 @@ function isAncestor(node, targetId) {
   if (node.id === targetId) return true
   if (!node.children) return false
   return node.children.some(child => isAncestor(child, targetId))
+}
+
+function filterTree(nodes, query) {
+  return nodes.flatMap(node => {
+    const children = filterTree(node.children || [], query)
+    return children.length || node.title.toLowerCase().includes(query) ? [{ ...node, children }] : []
+  })
+}
+
+function collectParentIds(nodes) {
+  return nodes.flatMap(node => node.children?.length ? [node.id, ...collectParentIds(node.children)] : [])
 }
 
 // ─── 拖拽排序树 ──────────────────────────────────────────
@@ -228,11 +231,19 @@ function findParentId(nodes, siblings) {
   return null
 }
 
-function SortableTree({ nodes, activeId, expandedMap, onToggle, onReorder, onContextMenu }) {
+function SortableTree({ nodes, activeId, expandedMap, onToggle, onReorder, onContextMenu, filtering }) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
   )
   const topIds = useMemo(() => nodes.map(n => n.id), [nodes])
+
+  const detectSibling = args => {
+    const containerId = args.active.data.current?.sortable?.containerId
+    const droppableContainers = args.droppableContainers.filter(
+      item => item.data.current?.sortable?.containerId === containerId,
+    )
+    return closestCenter({ ...args, droppableContainers })
+  }
 
   const handleDragEnd = (event) => {
     const { active, over } = event
@@ -251,7 +262,7 @@ function SortableTree({ nodes, activeId, expandedMap, onToggle, onReorder, onCon
   }
 
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+    <DndContext sensors={sensors} collisionDetection={detectSibling} onDragEnd={handleDragEnd}>
       <SortableContext items={topIds} strategy={verticalListSortingStrategy}>
         {nodes.map(node => (
           <TreeNode
@@ -261,6 +272,7 @@ function SortableTree({ nodes, activeId, expandedMap, onToggle, onReorder, onCon
             expandedMap={expandedMap}
             onToggle={onToggle}
             onContextMenu={onContextMenu}
+            filtering={filtering}
           />
         ))}
       </SortableContext>
@@ -331,64 +343,40 @@ function TableOfContents({ headings, activeId, dark }) {
   )
 }
 
-// ─── 渲染结果缓存 ─────────────────────────────────────────
-// 按正文内容（字符串值）缓存 md.render 结果：重访近期看过的文章
-// 跳过整个 markdown 渲染管线，接近零耗时；LRU 上限防内存增长
-const renderCache = new Map()
-const RENDER_CACHE_MAX = 16
-
-function renderPostContent(content) {
-  if (renderCache.has(content)) return renderCache.get(content)
-  const rendered = md.render(content)
-  const headings = []
-  let idx = 0
-  const processed = rendered.replace(/<h([1-6])(?:\s[^>]*)?>([\s\S]*?)<\/h\1>/g, (_, level, inner) => {
-    const hId = `heading-${idx++}`
-    const text = inner.replace(/<[^>]+>/g, '').trim()
-    headings.push({ level: parseInt(level), id: hId, text })
-    return `<h${level} id="${hId}">${inner}</h${level}>`
-  })
-  const result = { html: processed, headings }
-  renderCache.set(content, result)
-  if (renderCache.size > RENDER_CACHE_MAX) {
-    renderCache.delete(renderCache.keys().next().value)
-  }
-  return result
-}
-
-const EMPTY_RENDER = { html: '', headings: [] }
-
-// ─── 阅读页 ────────────────────────────────────────────
-
-// Mermaid 渲染器：放在内容区内部、随内容 div 挂载/卸载（key 绑定 html）。
-// 内容区被重建的任何路径（切换文章 key 变化、骨架屏往返、SWR 刷新内容更新）
-// 都会重新挂载本组件从而重新渲染图表；渲染逻辑统一在 md.js 的
-// renderMermaidDiagrams（动态加载 mermaid，不打进首屏关键路径）。
-function MermaidRunner({ dark }) {
-  useEffect(() => {
-    const timer = setTimeout(() => { renderMermaidDiagrams(dark) }, 100)
-    return () => clearTimeout(timer)
-  }, [dark])
-  return null
-}
+const EMPTY_TREE = []
+const loadPostMarkdown = () => import('./PostMarkdown')
+const PostMarkdown = lazy(loadPostMarkdown)
 
 export default function PostDetail({ dark, setDark }) {
   const { id } = useParams()
+  const { state } = useLocation()
   const navigate = useNavigate()
-  const [post, setPost] = useState(null)
+  const queryClient = useQueryClient()
+  const [loaded, setLoaded] = useState(null)
+  const post = loaded?.id === id ? loaded.post : takeCachedPost(id)
+  const loading = loaded?.id !== id && !post
+  const directoryWorkspaceId = post?.workspace_id ?? state?.workspaceId
+  const directory = useQuery({
+    ...workspaceTreeOptions(directoryWorkspaceId),
+    enabled: directoryWorkspaceId != null,
+  })
+  // 路由携带的库仅用于预取。正文未返回时，目录必须包含当前文章才能显示。
+  const verified = post || directory.data?.nodes.some(node => isAncestor(node, Number(id)))
+  const workspaceId = verified ? directoryWorkspaceId : undefined
+  const tree = verified ? directory.data?.nodes ?? EMPTY_TREE : EMPTY_TREE
+  const { refreshWorkspaces } = useWorkspaceNavigation(workspaceId)
+  const homeUrl = workspaceUrl('/blog', workspaceId)
   const [contextMenu, setContextMenu] = useState(null)
   const [confirmDialog, setConfirmDialog] = useState(null)
-  const [tree, setTree] = useState([])
-  const [treeRevision, setTreeRevision] = useState(null)
+  const [treeSearch, setTreeSearch] = useState('')
+  const treeQuery = treeSearch.trim().toLowerCase()
+  const visibleTree = useMemo(() => treeQuery ? filterTree(tree, treeQuery) : tree, [tree, treeQuery])
+  const parentIds = useMemo(() => collectParentIds(tree), [tree])
   const [treeError, setTreeError] = useState('')
   const reorderBusy = useRef(false)
-  const readResponse = useCallback(async response => {
-    const revision = response.headers.get('X-Tree-Revision')
-    if (revision !== null) setTreeRevision(Number(revision))
-    return response.json()
-  }, [])
-  const [loading, setLoading] = useState(true)
   const [activeTocId, setActiveTocId] = useState('')
+  const [toc, setToc] = useState(null)
+  const updateHeadings = useCallback(headings => setToc({ id, headings }), [id])
   const [expandedMap, setExpandedMap] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('doublog_tree_expanded') || '{}')
@@ -416,37 +404,15 @@ export default function PostDetail({ dark, setDark }) {
   useEffect(() => { localStorage.setItem('doublog_left_width', leftWidth) }, [leftWidth])
   useEffect(() => { localStorage.setItem('doublog_right_width', rightWidth) }, [rightWidth])
 
-  // 收集所有有子节点的 ID
-  const collectParentIds = (nodes) => {
-    const ids = []
-    for (const node of nodes) {
-      if (node.children && node.children.length > 0) {
-        ids.push(node.id, ...collectParentIds(node.children))
-      }
-    }
-    return ids
+  const setAllExpanded = expanded => {
+    const flags = Object.fromEntries(parentIds.map(id => [id, expanded]))
+    setExpandedMap(prev => ({ ...prev, ...flags }))
   }
 
-  const expandAll = () => {
-    const ids = collectParentIds(tree)
-    const map = Object.fromEntries(ids.map(id => [id, true]))
-    setExpandedMap(map)
-    localStorage.setItem('doublog_tree_expanded', JSON.stringify(map))
+  const toggleExpand = (nodeId, expanded) => {
+    setExpandedMap(prev => ({ ...prev, [nodeId]: expanded }))
   }
-
-  const collapseAll = () => {
-    setExpandedMap({})
-    localStorage.setItem('doublog_tree_expanded', '{}')
-  }
-
-  // 保存展开状态到 localStorage
-  const toggleExpand = (nodeId) => {
-    setExpandedMap(prev => {
-      const next = { ...prev, [nodeId]: !prev[nodeId] }
-      localStorage.setItem('doublog_tree_expanded', JSON.stringify(next))
-      return next
-    })
-  }
+  useEffect(() => { localStorage.setItem('doublog_tree_expanded', JSON.stringify(expandedMap)) }, [expandedMap])
 
   // 右键菜单
   const handleContextMenu = useCallback((e, node) => {
@@ -456,19 +422,20 @@ export default function PostDetail({ dark, setDark }) {
 
   const doDeletePost = useCallback((node) => {
     apiFetch(`/api/posts/id/${node.id}?recursive=1`, { method: 'DELETE' })
-      .then(readResponse)
+      .then(response => response.json())
       .then(d => {
         if (d && d.success) {
           invalidatePost(node.id)
-          const wsId = post?.workspace_id
-          apiFetch(`/api/posts/tree${wsId ? `?workspace_id=${wsId}` : ''}`)
-            .then(readResponse)
-            .then(d => { if (d.success) setTree(d.data) })
-          if (node.id === parseInt(id)) navigate('/')
+          void refreshWorkspaces()
+          void invalidateWorkspaceTree(workspaceId)
+          if (node.id === parseInt(id)) {
+            navigate(homeUrl)
+            return
+          }
         }
       })
       .catch(console.error)
-  }, [id, navigate, post?.workspace_id, readResponse])
+  }, [homeUrl, id, navigate, refreshWorkspaces, workspaceId])
 
   const handleDeletePost = useCallback((node) => {
     setConfirmDialog({
@@ -481,18 +448,10 @@ export default function PostDetail({ dark, setDark }) {
 
   // 拖拽排序回调
   const handleReorder = useCallback(async (parentId, newOrder) => {
-    if (reorderBusy.current) return
-    reorderBusy.current = true
-    let expected = treeRevision
-    if (parentId !== 0) {
-      const pending = [...tree]
-      while (pending.length) {
-        const node = pending.pop()
-        if (node.id === parentId) { expected = node.revision; break }
-        pending.push(...(node.children || []))
-      }
-    }
-    // 乐观更新本地 tree
+    if (reorderBusy.current || workspaceId == null) return
+    const epoch = getDataEpoch()
+    const { queryKey } = workspaceTreeOptions(workspaceId)
+    let snapshot
     const reorderInTree = (nodes, targetParentId) => {
       if (targetParentId === 0) {
         return newOrder.map(id => nodes.find(n => n.id === id)).filter(Boolean)
@@ -508,77 +467,79 @@ export default function PostDetail({ dark, setDark }) {
         return node
       })
     }
-    setTree(prev => reorderInTree(prev, parentId))
-
+    reorderBusy.current = true
     try {
+      await queryClient.cancelQueries({ queryKey })
+      if (epoch !== getDataEpoch()) return
+      snapshot = queryClient.getQueryData(queryKey)
+      if (!snapshot) return
+      let expected = snapshot.revision
+      if (parentId !== 0) {
+        const pending = [...snapshot.nodes]
+        while (pending.length) {
+          const node = pending.pop()
+          if (node.id === parentId) { expected = node.revision; break }
+          pending.push(...(node.children || []))
+        }
+      }
+      const ordered = reorderInTree(snapshot.nodes, parentId)
+      queryClient.setQueryData(queryKey, { ...snapshot, nodes: ordered })
       const response = await apiFetch('/api/posts/reorder', {
-        method: 'PUT', body: JSON.stringify({ parent_id: parentId, workspace_id: post?.workspace_id,
-          children_order: newOrder, revision: expected, mutation_id: crypto.randomUUID() }),
+        method: 'PUT', body: JSON.stringify({ parent_id: parentId, workspace_id: workspaceId,
+          children_order: newOrder, revision: expected, mutation_id: createUuid() }),
       })
       const result = await response.json()
       if (!response.ok || !result.success) throw new Error(result.message || '排序保存失败')
-      if (parentId === 0) setTreeRevision(result.data.revision)
-      else {
-        const patchRevision = nodes => nodes.map(node => ({ ...node,
-          ...(node.id === parentId ? { revision: result.data.revision } : {}),
-          children: patchRevision(node.children || []),
-        }))
-        setTree(patchRevision)
-      }
+      const patchRevision = nodes => nodes.map(node => ({
+        ...node,
+        ...(node.id === parentId ? { revision: result.data.revision } : {}),
+        children: patchRevision(node.children || []),
+      }))
+      await queryClient.cancelQueries({ queryKey })
+      if (epoch !== getDataEpoch()) return
+      queryClient.setQueryData(queryKey, parentId === 0
+        ? { nodes: ordered, revision: result.data.revision }
+        : { nodes: patchRevision(ordered), revision: snapshot.revision })
       setTreeError('')
     } catch (error) {
+      if (epoch !== getDataEpoch()) return
+      if (snapshot) queryClient.setQueryData(queryKey, snapshot)
       setTreeError(error.message || '排序保存失败，正在恢复服务器顺序')
-      const wsId = post?.workspace_id
-      try {
-        const response = await apiFetch(`/api/posts/tree${wsId ? `?workspace_id=${wsId}` : ''}`)
-        const latest = await readResponse(response)
-        if (latest.success) setTree(latest.data)
-      } catch { /* 显示失败，不再向服务器写入乐观顺序 */ }
+      void invalidateWorkspaceTree(workspaceId)
     } finally { reorderBusy.current = false }
-  }, [post?.workspace_id, tree, treeRevision, readResponse])
+  }, [queryClient, workspaceId])
+
+  useEffect(() => {
+    if (directoryWorkspaceId != null && !reorderBusy.current) {
+      void queryClient.prefetchQuery(workspaceTreeOptions(directoryWorkspaceId))
+    }
+  }, [id, directoryWorkspaceId, queryClient])
 
   useEffect(() => {
     const controller = new AbortController()
 
-    setLoading(true)
     setActiveTocId('')
-
-    // 预取缓存命中（列表/侧栏链接 hover 时已拉取）：立即渲染，
-    // 下面的后台请求仍会执行并覆盖（stale-while-revalidate）
-    const cached = takeCachedPost(id)
-    if (cached) {
-      setPost(cached)
-      setLoading(false)
-    }
-
-    // 先取文章(得知所属知识库),再按库取树
+    setTreeError('')
     apiFetch(`/api/posts/id/${id}`, { signal: controller.signal })
-      .then(readResponse)
+      .then(response => response.json())
       .then(postRes => {
-        if (postRes?.success) {
-          setPost(postRes.data)
-          setCachedPost(id, postRes.data)
-          // 文章一到就解除内容区骨架：切换文章时导航/侧栏外壳保持不动，树在后台刷新
-          setLoading(false)
-          const wsId = postRes.data.workspace_id
-          return apiFetch(`/api/posts/tree${wsId ? `?workspace_id=${wsId}` : ''}`, { signal: controller.signal })
-            .then(readResponse)
-            .then(treeRes => {
-              if (treeRes?.success) setTree(treeRes.data)
-            })
-        }
-        // 文章不存在：清掉旧文章，走“文章不存在”分支
-        setPost(null)
+        if (controller.signal.aborted) return
+        const data = postRes?.success ? postRes.data : null
+        if (data) setCachedPost(id, data)
+        setLoaded({ id, post: data })
       })
       .catch(err => {
-        if (err.name !== 'AbortError') console.error(err)
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false)
+        if (controller.signal.aborted || err.name === 'AbortError') return
+        console.error(err)
+        setLoaded({ id, post: takeCachedPost(id) })
       })
 
     return () => controller.abort()
-  }, [id, readResponse])
+  }, [id])
+
+  useEffect(() => {
+    void loadPostMarkdown().catch(() => {})
+  }, [])
 
   // 切换文章：内容区滚动位置归零（滚动容器被复用，不会自动重置）
   useEffect(() => { articleRef.current?.scrollTo({ top: 0 }) }, [id])
@@ -589,49 +550,11 @@ export default function PostDetail({ dark, setDark }) {
     let stale = false
     setBacklinks(null)
     apiFetch(`/api/posts/id/${id}/backlinks`)
-      .then(readResponse)
+      .then(response => response.json())
       .then(d => { if (!stale && d?.success) setBacklinks(d.data.items) })
       .catch(() => {})
     return () => { stale = true }
-  }, [id, readResponse])
-
-  const { html, headings } = useMemo(() => {
-    return post?.content ? renderPostContent(post.content) : EMPTY_RENDER
-  }, [post?.content])
-
-  // 双链解析映射（同库文章的 name/标题 -> id；name 优先）。
-  // 树在文章之后异步到达：先渲染未解析占位，树到后 html 重算补上 href
-  const wikiMap = useMemo(() => buildWikiMap(tree), [tree])
-
-  const resolvedHtml = useMemo(() => applyWikiLinks(html, wikiMap), [html, wikiMap])
-
-  // dangerouslySetInnerHTML 的 prop 必须是稳定引用：
-  // react-dom 的更新路径对 innerHTML 不做同值比较，行内对象字面量会让
-  // 每次重渲染(树刷新/TOC 高亮/展开折叠)都整体重建正文 DOM，
-  // 抹掉 mermaid.run 注入的 SVG 且无法自动恢复
-  const proseProps = useMemo(() => ({ __html: resolvedHtml }), [resolvedHtml])
-
-  useEffect(() => {
-    if (!headings.length) return
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setActiveTocId(entry.target.id)
-          }
-        }
-      },
-      { rootMargin: '-80px 0px -70% 0px' }
-    )
-
-    headings.forEach(h => {
-      const el = document.getElementById(h.id)
-      if (el) observer.observe(el)
-    })
-
-    return () => observer.disconnect()
-  }, [headings])
+  }, [id])
 
   // Lightbox: 点击图片放大查看
   const [lightbox, setLightbox] = useState(null) // { src, alt }
@@ -641,7 +564,7 @@ export default function PostDetail({ dark, setDark }) {
 
   // 事件委托：统一处理图片点击(lightbox)与双链点击(SPA 导航)，不受 React 重渲染影响
   const navigateRef = useRef(navigate)
-  navigateRef.current = navigate
+  navigateRef.current = href => navigate(href, { state: { workspaceId } })
   useEffect(() => {
     const handler = (e) => {
       const img = e.target.closest('.prose-content img')
@@ -727,34 +650,9 @@ export default function PostDetail({ dark, setDark }) {
 
   const date = post ? new Date(post.created_at) : null
   const dateStr = date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` : ''
+  const treeButtonClass = 'grid size-7 place-items-center rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-white/10 dark:hover:text-stone-200 disabled:opacity-40'
 
-  // 整页骨架只在首次进入（从未加载出任何文章）时出现；
-  // 之后切换文章时 post 已存在，走下方主布局，仅内容区切换
-  if (loading && !post) {
-    // 结构化骨架屏：与正文布局一致，避免加载→内容的跳变闪烁
-    return (
-      <div className="min-h-0 bg-stone-50 dark:bg-[#100f0e] animate-fade-in">
-        <div className="h-12 border-b border-black/[0.06] dark:border-white/[0.06] bg-stone-50 dark:bg-[#141312] backdrop-blur-xl" />
-        <div className="max-w-[1150px] mx-auto px-8 py-10 animate-pulse">
-          <div className="h-9 w-2/3 bg-black/5 dark:bg-white/5 rounded mb-6" />
-          <div className="flex gap-3 mb-10">
-            <div className="h-4 w-24 bg-black/5 dark:bg-white/5 rounded" />
-            <div className="h-4 w-16 bg-black/5 dark:bg-white/5 rounded" />
-          </div>
-          <div className="space-y-3">
-            <div className="h-5 bg-black/5 dark:bg-white/5 rounded w-full" />
-            <div className="h-5 bg-black/5 dark:bg-white/5 rounded w-11/12" />
-            <div className="h-5 bg-black/5 dark:bg-white/5 rounded w-4/5" />
-            <div className="h-5 bg-black/5 dark:bg-white/5 rounded w-full mt-7" />
-            <div className="h-5 bg-black/5 dark:bg-white/5 rounded w-5/6" />
-            <div className="h-5 bg-black/5 dark:bg-white/5 rounded w-2/3" />
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  if (!post) {
+  if (!post && !loading) {
     return (
       <div className="min-h-0 bg-stone-50 dark:bg-[#100f0e]">
         <div className="h-12 border-b border-black/[0.06] dark:border-white/[0.06] bg-stone-50 dark:bg-[#141312] backdrop-blur-xl" />
@@ -776,34 +674,51 @@ export default function PostDetail({ dark, setDark }) {
       {/* ── Layout ─────────────────────────────────────── */}
       <div className="flex w-full min-w-0">
         {/* Left Sidebar */}
-        <aside className="block shrink-0 border-r border-black/5 dark:border-white/5 h-[calc(100vh-48px)] sticky top-8 overflow-hidden py-6 px-2" style={{ width: leftWidth }}>
-          <div className="mb-4 px-2 flex items-center justify-between">
-            <div className="text-[11px] font-semibold text-[#999] dark:text-[#555] uppercase tracking-widest">
-              文档
+        <aside className="sticky top-8 flex max-h-[calc(100vh-64px)] shrink-0 flex-col self-start overflow-hidden rounded-2xl border border-black/[0.08] bg-white dark:border-white/[0.08] dark:bg-[#1c1b1a]"
+          style={{ width: leftWidth }}>
+          <div className="shrink-0 space-y-2 border-b border-black/[0.06] px-3 py-2.5 dark:border-white/[0.07]">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold">文章目录</h2>
+              <div className="flex items-center gap-0.5">
+                <button type="button" onClick={() => setAllExpanded(true)} title="全部展开" aria-label="全部展开"
+                  disabled={!parentIds.length || !!treeQuery} className={treeButtonClass}>{Icons.expand}</button>
+                <button type="button" onClick={() => setAllExpanded(false)} title="全部折叠" aria-label="全部折叠"
+                  disabled={!parentIds.length || !!treeQuery} className={treeButtonClass}>{Icons.collapse}</button>
+              </div>
             </div>
-            <div className="flex items-center gap-0.5">
-              <button onClick={expandAll} title="全部展开" className="w-5 h-5 flex items-center justify-center rounded text-[#999] dark:text-[#555] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors text-[13px] leading-none">+</button>
-              <button onClick={collapseAll} title="全部折叠" className="w-5 h-5 flex items-center justify-center rounded text-[#999] dark:text-[#555] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors text-[13px] leading-none">−</button>
+            <div className="relative">
+              <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-stone-500 dark:text-stone-400" aria-hidden="true">{Icons.search}</span>
+              <input type="search" aria-label="筛选文章标题" placeholder="筛选文章" value={treeSearch}
+                onChange={event => setTreeSearch(event.target.value)}
+                className={`${inputCls} h-[30px]! pl-8!`} />
             </div>
           </div>
-          <div className="space-y-0.5 overflow-y-auto">
-            {treeError && <p role="alert" className="px-3 py-2 text-xs text-red-600 dark:text-red-400">{treeError}</p>}
-            <SortableTree
-              nodes={tree}
+          <nav aria-label="文章目录" className="min-h-0 space-y-0.5 overflow-y-auto p-1.5">
+            {treeError && <p role="alert" className="px-2 py-2 text-xs text-red-600 dark:text-red-400">{treeError}</p>}
+            {visibleTree.length ? <SortableTree
+              nodes={visibleTree}
               activeId={parseInt(id)}
               expandedMap={expandedMap}
               onToggle={toggleExpand}
               onReorder={handleReorder}
               onContextMenu={handleContextMenu}
-            />
-          </div>
+              filtering={!!treeQuery}
+            /> : directory.isError && post ? (
+              <div className="px-2 py-3 text-center text-sm">
+                <p role="alert" className="text-red-600 dark:text-red-400">{directory.error.message}</p>
+                <button type="button" onClick={() => directory.refetch()} className="mt-1 rounded-md px-2 py-1 text-stone-600 hover:bg-stone-100 dark:text-stone-300 dark:hover:bg-white/10">重试加载目录</button>
+              </div>
+            ) : !treeError && <p role="status" className="px-2 py-3 text-center text-sm text-stone-500 dark:text-stone-400">
+              {directory.isPending || !verified ? '正在加载文章目录…' : treeQuery ? '没有匹配的文章' : '暂无可显示的文章'}
+            </p>}
+          </nav>
         </aside>
         <ResizeHandle onDragStart={onLeftDragStart} onDrag={onLeftDrag} />
 
         {/* Center Content：切换文章时仅此区域切换，导航/侧栏/目录外壳不动 */}
         <article ref={articleRef} className="flex-1 min-w-0 h-[calc(100vh-48px)] overflow-y-auto overflow-x-hidden">
           {loading ? (
-            <div className="max-w-[1150px] mx-auto px-10 pt-6 pb-10 animate-pulse">
+            <div className="max-w-[1150px] mx-auto px-6 pt-6 pb-10 animate-pulse">
               <div className="h-3.5 w-48 bg-black/5 dark:bg-white/5 rounded mb-3" />
               <div className="h-10 w-2/3 bg-black/5 dark:bg-white/5 rounded mb-4" />
               <div className="h-px bg-black/5 dark:bg-white/5 mb-10" />
@@ -817,12 +732,12 @@ export default function PostDetail({ dark, setDark }) {
               </div>
             </div>
           ) : (
-          <div key={post.id} className="max-w-[1150px] mx-auto px-10 pt-6 pb-10 animate-fade-in">
+          <div key={post.id} className="max-w-[1150px] mx-auto px-6 pt-6 pb-10 animate-fade-in">
             <div className="flex items-center justify-between text-[13px] text-[#999] dark:text-[#555] mb-3">
               <div className="flex items-center gap-1.5">
                 {post.parent ? (
                   <>
-                    <Link to="/blog" className="hover:text-[#111] dark:hover:text-[#eee] transition-colors">首页</Link>
+                    <Link to={homeUrl} className="hover:text-[#111] dark:hover:text-[#eee] transition-colors">首页</Link>
                     <span>/</span>
                     <span className="text-[#666] dark:text-[#888]">{post.parent.title}</span>
                     <span>/</span>
@@ -860,8 +775,14 @@ export default function PostDetail({ dark, setDark }) {
 
             <div className="mb-6 pb-4 border-b border-black/5 dark:border-white/5" />
 
-            <div className="prose-content" dangerouslySetInnerHTML={proseProps} />
-            <MermaidRunner key={resolvedHtml} dark={dark} />
+            <Suspense fallback={
+              <div role="status" aria-label="正在渲染正文" className="space-y-3 animate-pulse">
+                <div className="h-5 w-full rounded bg-black/5 dark:bg-white/5" />
+                <div className="h-5 w-4/5 rounded bg-black/5 dark:bg-white/5" />
+              </div>
+            }>
+              <PostMarkdown content={post.content} tree={tree} dark={dark} onHeadings={updateHeadings} onActiveHeading={setActiveTocId} />
+            </Suspense>
 
             {post.children && post.children.length > 0 && (
               <div className="mt-16 pt-10 border-t border-black/5 dark:border-white/5">
@@ -873,6 +794,7 @@ export default function PostDetail({ dark, setDark }) {
                     <Link
                       key={child.id}
                       to={`/post/${child.id}`}
+                      state={{ workspaceId }}
                       onPointerEnter={() => prefetchPost(child.id)}
                       className="flex items-center gap-4 px-5 py-4 rounded-xl border border-black/5 dark:border-white/10 bg-white dark:bg-[#111] hover:border-black/10 dark:hover:border-white/20 transition-all duration-200 group"
                     >
@@ -899,6 +821,7 @@ export default function PostDetail({ dark, setDark }) {
                     <Link
                       key={bl.id}
                       to={`/post/${bl.id}`}
+                      state={{ workspaceId }}
                       onPointerEnter={() => prefetchPost(bl.id)}
                       className="flex items-center gap-3 px-4 py-3 rounded-xl border border-black/5 dark:border-white/10
                         hover:border-black/15 dark:hover:border-white/20 hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-all group"
@@ -917,7 +840,7 @@ export default function PostDetail({ dark, setDark }) {
             )}
 
             <div className="mt-16 pt-8 border-t border-black/5 dark:border-white/5">
-              <Link to="/blog" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
+              <Link to={homeUrl} className="text-sm text-muted-foreground hover:text-foreground transition-colors">
                 &larr; 返回首页
               </Link>
             </div>
@@ -928,7 +851,7 @@ export default function PostDetail({ dark, setDark }) {
         {/* Right TOC：切换期间不显示旧文章的目录 */}
         <ResizeHandle onDragStart={onRightDragStart} onDrag={onRightDrag} />
         <aside className="block shrink-0 h-[calc(100vh-48px)] sticky top-8 overflow-y-auto overflow-x-hidden scrollbar-hide py-6 px-4" style={{ width: rightWidth }}>
-          <TableOfContents headings={loading ? [] : headings} activeId={activeTocId} dark={dark} />
+          <TableOfContents headings={!loading && toc?.id === id ? toc.headings : EMPTY_TREE} activeId={activeTocId} dark={dark} />
         </aside>
       </div>
 
@@ -948,10 +871,10 @@ export default function PostDetail({ dark, setDark }) {
           x={contextMenu.x}
           y={contextMenu.y}
           items={[
-            { label: '创建子文章', onClick: () => navigate(`/create?parent_id=${contextMenu.node.id}`) },
+            { label: '创建子文章', onClick: () => navigate(workspaceUrl('/create', workspaceId, contextMenu.node.id)) },
             { label: '创建同级文章', onClick: () => {
               const parentId = findNodeParentId(tree, contextMenu.node.id)
-              navigate(`/create?parent_id=${parentId || ''}`)
+              navigate(workspaceUrl('/create', workspaceId, parentId))
             }},
             { separator: true },
             { label: '删除文章', danger: true, onClick: () => handleDeletePost(contextMenu.node) },

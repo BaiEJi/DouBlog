@@ -1,3 +1,5 @@
+import { createUuid } from '../shared/uuid.js'
+
 // Pure document operations. The canvas adapter decides when to apply the result
 // so a paste/delete and its relation cleanup remain one undoable command.
 const clone = value => structuredClone(value)
@@ -98,7 +100,7 @@ function rewriteRelations(data, uidMap, validUids) {
  * destination. uidMap maps normal nodes; summaryUidMap exposes summary identity
  * changes separately, because normal relation targets cannot point to summaries.
  */
-export function cloneClipboardSubtrees(rootOrRoots, { existingUids = [], createUid = () => globalThis.crypto.randomUUID() } = {}) {
+export function cloneClipboardSubtrees(rootOrRoots, { existingUids = [], createUid = createUuid } = {}) {
   const source = topLevelClipboardRoots(rootOrRoots)
   // Validate object identity before cloning, including cycles and shared nodes.
   walk(source, () => {})

@@ -3,7 +3,8 @@ import { useDeferredValue, useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, Link, useSearchParams } from 'react-router-dom'
 import CodeEditor from '@/shared/CodeEditor'
 import md, { renderMermaidDiagrams, applyWikiLinks, buildWikiMap } from '@/shared/md'
-import { apiFetch, fetchWorkspaces, fetchPostTree } from '@/blog/api'
+import { apiFetch, fetchPostTree, invalidateWorkspaceTree } from '@/blog/api'
+import { useWorkspaceNavigation } from '../useWorkspaceNavigation'
 import { useEditorShortcuts } from '../editor/useEditorShortcuts'
 import { useEditorEnhancements, BLOCK_TEMPLATES } from '../editor/useEditorEnhancements'
 
@@ -22,6 +23,7 @@ const Icons = {
 }
 
 const NAME_RE = /^[a-zA-Z][a-zA-Z0-9-]{2,99}$/
+const EMPTY_TREE = []
 
 function flattenTree(nodes, level = 0) {
   const result = []
@@ -48,39 +50,30 @@ const TOOLBAR_BTNS = [
 
 export default function CreatePost({ dark, setDark }) {
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [title, setTitle] = useState('')
   const [name, setName] = useState('')
   const [content, setContent] = useState('')
   const [summary, setSummary] = useState('')
-  const [parentId, setParentId] = useState(searchParams.get('parent_id') || '')
+  const parentId = searchParams.get('parent_id') || ''
   const [status, setStatus] = useState('published')
-  const [workspaces, setWorkspaces] = useState([])
-  const [wsId, setWsId] = useState(searchParams.get('ws') || '')
-  const [tree, setTree] = useState([])
+  const { workspaces, workspace, homeUrl, refreshWorkspaces } = useWorkspaceNavigation(searchParams.get('ws'), { useDefault: true })
+  const wsId = workspace ? String(workspace.id) : ''
+  const [loadedTree, setLoadedTree] = useState(null)
+  const tree = loadedTree?.wsId === wsId ? loadedTree.nodes : EMPTY_TREE
   const [errors, setErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
   const [serverError, setServerError] = useState('')
 
-  // 知识库列表 + 初始树（默认库）
   useEffect(() => {
-    fetchWorkspaces()
+    if (!wsId) return
+    const controller = new AbortController()
+    fetchPostTree(wsId, { signal: controller.signal })
       .then(d => {
-        if (d.success) {
-          setWorkspaces(d.data)
-          if (!searchParams.get('ws') && d.data.length) {
-            setWsId(String(d.data[0].id))
-          }
-        }
+        if (d.success && !controller.signal.aborted) setLoadedTree({ wsId, nodes: d.data })
       })
-      .catch(console.error)
-  }, [searchParams])
-
-  // 树跟随所选知识库
-  useEffect(() => {
-    fetchPostTree(wsId || undefined)
-      .then(d => { if (d && d.success) setTree(d.data || []) })
-      .catch(console.error)
+      .catch(err => { if (!controller.signal.aborted) console.error(err) })
+    return () => controller.abort()
   }, [wsId])
 
   const flatPosts = useMemo(() => flattenTree(tree), [tree])
@@ -161,7 +154,7 @@ export default function CreatePost({ dark, setDark }) {
   }
 
   const handleSubmit = async () => {
-    if (!validate()) return
+    if (!wsId || !validate()) return
     setSubmitting(true)
     setServerError('')
 
@@ -173,14 +166,16 @@ export default function CreatePost({ dark, setDark }) {
           name: name.trim(),
           content,
           summary: summary.trim() || undefined,
-          workspace_id: wsId ? parseInt(wsId) : undefined,
+          workspace_id: Number(wsId),
           parent_id: parentId ? parseInt(parentId) : undefined,
           status,
         })
       })
       const data = await res.json()
       if (data.success) {
-        navigate(`/post/${data.data.id}`)
+        void refreshWorkspaces()
+        void invalidateWorkspaceTree(wsId)
+        navigate(`/post/${data.data.id}`, { state: { workspaceId: Number(wsId) } })
       } else {
         setServerError(data.message || '创建失败')
       }
@@ -246,7 +241,7 @@ export default function CreatePost({ dark, setDark }) {
             <Select
               aria-label="所属知识库" className="w-full"
               value={wsId}
-              onChange={next => { setWsId(next); setParentId('') }}
+              onChange={next => setSearchParams({ ws: next }, { replace: true })}
               options={workspaces.map(w => ({ value: String(w.id), label: w.name }))}
             />
           </div>
@@ -255,7 +250,12 @@ export default function CreatePost({ dark, setDark }) {
             <Select
               aria-label="父文章" className="w-full font-mono"
               value={parentId}
-              onChange={setParentId}
+              onChange={next => {
+                const params = new URLSearchParams(searchParams)
+                if (next) params.set('parent_id', next)
+                else params.delete('parent_id')
+                setSearchParams(params, { replace: true })
+              }}
               options={[{ value: '', label: '无（顶级文章）' }, ...flatPosts.map(p => ({ value: String(p.id), label: ' '.repeat(p.level * 4) + '└ ' + p.title }))]}
             />
           </div>
@@ -357,14 +357,14 @@ export default function CreatePost({ dark, setDark }) {
         {/* Actions */}
         <div className="flex items-center justify-between mt-6">
           <Link
-            to="/blog"
+            to={homeUrl}
             className="px-4 py-2 text-sm text-[#666] dark:text-[#888] hover:text-[#111] dark:hover:text-[#eee] transition-colors"
           >
             取消
           </Link>
           <button
             onClick={handleSubmit}
-            disabled={submitting}
+            disabled={submitting || !wsId}
             className="px-4 py-2 bg-[#111] dark:bg-[#eee] text-white dark:text-[#111] text-sm font-medium rounded-lg hover:opacity-90 transition-opacity disabled:opacity-50"
           >
             {submitting ? '发布中...' : '发布'}

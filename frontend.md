@@ -64,7 +64,7 @@
 | **统一登录（会话 Cookie）** | `/login` 登录一次签发 HttpOnly Cookie（30 天）全站生效；apiFetch `credentials:'include'`，401 自动跳 `/login`；AuthGate 路由守卫（公开页：/login、/diary/s/*）；bundle 不持有凭据，Basic 仅后端 API 兼容通道 |
 | **正文按需加载** | 列表/树接口不返回正文；详情页按 id 取全文 |
 | **系统配置** | `/config` 统一操作数据库切换、日志上报和账号；旧 `/admin` 地址重定向到 `/blog` |
-| **多知识库** | 知识库页面选择器切换/新建知识库（`/blog?ws=` 记忆）；树/搜索/父文章选项均按当前库 |
+| **多知识库** | 左侧导航展示各知识库和文章数，提供新建与切换入口（`/blog?ws=`）。文章列表和父文章选项按库加载，全站关键词搜索跨库 |
 | **首页服务端分页** | `HomePage` 调 `fetchPosts`，每页24条；未搜索时携带当前 `workspace_id`，按服务端返回的 `total` / 页码导航。浏览器只保留当前页，不再启动全量拉取或设置2000条客户端截断 |
 | **全文关键词匹配（服务端）** | 输入防抖300ms调 `GET /api/posts?page=&page_size=24&keyword=`，后端匹配标题/摘要/英文名/**正文**；有关键词时不传 `workspace_id`，跨库分页展示。结果带库名，`Ctrl/Cmd+K` 聚焦搜索；清空关键词回到当前库的服务端分页。换页/换库/新输入取消旧请求 |
 | **路由级代码分割** | entry 承载React/路由、QueryClient、认证与公共外壳；Markdown/Mermaid与编辑器重依赖按需加载。2026-10-24 公共前端专项后**入口静态JS闭包** gzip92,531B（此前89,947B，+2,584B≈2.52KiB，预算4KiB内，含侧栏拖动/折叠/键盘可达、启动看门狗与认证截止）；单chunk大小不等于首屏闭包或页面总传输 |
@@ -129,6 +129,8 @@ apiFetch(path, options)  // JSON body 需 JSON.stringify；自动补 Content-Typ
 
 业务函数在各能力包自己的 api.js（见下）；`apiFetch` 保留 Response 契约，部分旧函数仍返回业务信封，调用方须检查 `success`。`apiJson` / `readEnvelope` 抛出的 `ApiError` 保留 `status`、业务码、详情、trace 与 cause。
 
+前端变更 ID 和节点 ID 由 `shared/uuid.js` 生成。浏览器提供 `crypto.randomUUID()` 时直接调用，普通 HTTP 页面使用 `crypto.getRandomValues()` 生成同格式的 v4 UUID。保存重试复用原变更 ID。
+
 **文章详情 SWR 预取缓存**（提速核心，改详情加载逻辑时必读）：
 
 ```js
@@ -176,16 +178,17 @@ task-lists(label)、footnote、emoji(**light 词典 150 个**，无 `:+1:`/`:roc
 
 ### blog/pages（博客各页）
 - `HomePage`：`fetchPosts` 按当前库请求每页24条元数据并显示上一页/下一页；输入关键词后300ms防抖，改为跨知识库的服务端关键词分页，清空后回当前库，不对浏览器已加载卡片做全量搜索。旧请求由AbortController取消；列表/搜索仍不返回正文。**最近浏览**横条为 `fetchRecentPosts(8)`，跨库且仅非搜索态显示。
-- **WorkspaceSwitcher**（正文工具行，`blog/pages/HomePage.jsx` 内组件）：触发按钮（文件夹图标 + 当前库名截断 + 旋转箭头）→ 下拉面板（`animate-dropdown` 入场）：库名 + 文章数 + 选中态高亮（蓝点/蓝底）、"＋ 新建知识库"进入创建模式（面板内输入框 + 行内错误 + 取消/创建按钮，Enter 提交 Esc 取消）、点外部/Esc 关闭；选择或创建后 `history.replaceState` 更新 `?ws=` 并自动切换
-- 公共左侧栏提供知识库（含子项新建文章）/ 资产库（Prompt/Skill）导航；正文工具行保留知识库切换器、搜索与新建按钮
+- `useWorkspaceNavigation` 在首页、新建、详情和编辑页注册「知识库」下的库名、文章数和两项新建操作。名称单行显示，超出时省略，悬停显示完整名称，文章数固定在右侧。用 React Query 共享库列表，发布或删除文章后刷新计数。库链接由路由切换，支持浏览器前进与后退。
+- 「新建知识库」打开共用模态，成功后进入新库。「新建文章」及首页空状态的操作通过 `/create?ws=` 预选当前库。
 - 门户“管理”卡片、知识库“内容管理”导航及旧独立管理页已移除；历史 `/admin` 地址通过 replace 重定向到 `/blog`，保存的门户分组会自动过滤旧卡片。
 
 ### PostDetail.jsx（最重的页面）
-- **数据**：先 `GET /api/posts/id/:id`（正文 + 得知所属知识库）→ 再 `GET /api/posts/tree?workspace_id=`（侧边栏树只含同库文章）；文章一到即解除内容区骨架，树在后台刷新。挂载时先查 `takeCachedPost`（hover 预取缓存）命中即渲染再后台刷新（SWR）；侧栏树链接/首页卡片/子文章卡均挂 `onPointerEnter/onFocus → prefetchPost`
+- **数据**：首页加载文章列表时同时预取当前库的目录。来自列表或树的文章链接携带知识库 ID，详情页复用目录缓存或正在进行的请求。直接访问无知识库提示的 URL 时，从正文响应取得所属库。树按账号、数据库和知识库在 React Query 内存缓存 60 秒，同库文章共用结果，过期后切文章时后台刷新。创建、编辑和删除文章后使相应目录缓存失效。拖拽排序同步更新目录及其版本，失败时回滚并重拉。
 - **切换文章只刷新内容区**：组件在同路由参数变化时保持挂载，导航/侧栏/TOC 外壳不动；仅首次进入（从未加载出文章）才显示整页骨架，之后切换时正文列显示内容级骨架、`key={post.id}` 重建内容 div 并淡入；滚动复位通过 `articleRef.scrollTo(0)` 显式处理（滚动容器被复用不会自动归零）；切换期间 TOC 传空数组避免显示旧文章标题
 - **目录（TOC）**：对渲染后 HTML 的 h1~h6 注入 `heading-N` id，右侧生成锚点目录，`IntersectionObserver` 高亮当前节
+- **文章目录**：正文左侧用独立滚动卡片显示同库文章。文章详情页的内容画布左侧留白为 16px，正文左右各留 24px，目录的单行高度为 32px。连接线表示层级，当前文章高亮。按标题筛选时保留匹配文章的祖先，暂停拖拽，清空后恢复原展开状态。
 - **侧边栏树**：树形展开/折叠、右键菜单（删除等）、dnd-kit 拖拽排序（乐观更新 + `PUT /reorder`（顶级需带 workspace_id）+ 失败回滚重拉同库树）
-- **渲染**：`md.render(content)` 走模块级 `renderCache`（按正文内容 LRU 16 条，重访近期文章跳过整个渲染管线）+ `useMemo`；图片点击进入自研 lightbox（缩放/拖动）
+- **渲染**：详情页先挂载目录和正文外壳，独立加载 `PostMarkdown` 及 Markdown、KaTeX 和语法高亮依赖。正文区有单独的 Suspense 边界。解析结果按正文缓存最多 16 条，标题交给右侧目录组件，图片可点击进入放大层。
 - **双链**：`buildWikiMap(tree)` → `applyWikiLinks(html, map)` 解析 `[[...]]`（树异步到达后补href），点击事件委托走SPA导航。文末反向链接仍请求 `GET /api/posts/id/:id/backlinks`：后端从 `blog_post_links` 查询同库来源元数据，不在浏览时扫描全库正文；正文写入/修改时维护目标文本投影，content哈希避免无内容变化时重建，迁移补齐未索引文章。name优先、重复title最小ID的目标规则与前端映射保持一致，源文章链接可hover预取。
 - **单篇导出**：meta 行“导出”按钮（纯前端）——正文已在手，合成 YAML frontmatter + 图片 URL 绝对化（`/api/images/x` → `API_BASE + path`，导出文件在任意位置图片仍可访问）→ Blob 下载 `<name>.md`；全库 zip 备份通过 `GET /api/export/markdown` 下载
 - **mermaid**：见上节
@@ -306,7 +309,7 @@ api.js 走 apiFetch（admin 接口走统一登录会话）；网关调用（sk-�
 | 切文章不闪屏 | 详情页同路由切换时导航/侧栏/TOC 外壳保持挂载不动，仅正文列骨架→淡入；禁止让 loading 早退分支替换整页布局 |
 | 加载骨架 | 首页/详情页为结构化骨架屏（`animate-pulse`），与正文布局一致避免跳变 |
 | Mermaid 占位 | `.mermaid:not([data-processed])` 显示"图表渲染中…"呼吸占位，替代原始代码闪现 |
-| 下拉动画 | `.animate-dropdown`（透明度 + 轻微上移缩放，0.16s），用于知识库切换器等浮层 |
+| 下拉动画 | `.animate-dropdown`（透明度 + 轻微上移缩放，0.16s），用于菜单和模态等浮层 |
 | 滚动恢复 | `ScrollToTop`：路由切换回顶部（锚点跳转除外） |
 | 动效守卫 | `prefers-reduced-motion: reduce` 时全局禁用动画/过渡 |
 | 图谱 FPS 徽章 | `FpsBadge`（`gamemap/board/shared.jsx`）：约500ms累计rAF间隔并统计观测频率。该读数受主线程工作、浏览器节流与同机负载影响，不等同实际显示刷新率或输入延迟；JavaScript 图谱几何、布局与编辑处理不能由 CSS/vsync 保证固定帧率。后台窗口可能被节流。 |

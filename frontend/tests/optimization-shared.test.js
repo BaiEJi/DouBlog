@@ -32,6 +32,32 @@ test('ambiguous result retries exactly the same mutation and snapshot before new
   c.change({ body: 'first' }); await c.flush()
   assert.equal(calls.length, 2); assert.equal(calls[0].mutationId, calls[1].mutationId); assert.deepEqual(calls[0].value, calls[1].value); c.dispose()
 })
+test('HTTP-compatible UUIDs keep the same mutation ID on retry and use a new ID for a new edit', async t => {
+  let generated = 0
+  t.mock.getter(globalThis, 'crypto', () => ({
+    getRandomValues: bytes => bytes.fill(generated++ === 0 ? 0 : 255),
+  }))
+  const ids = []
+  const coordinator = createSaveCoordinator({
+    revision: 1, idempotent: true, retryDelays: [0], debounceMs: 10000,
+    save: async (_snapshot, { mutationId }) => {
+      ids.push(mutationId)
+      if (ids.length === 1) throw new TypeError('network')
+      return { revision: ids.length }
+    },
+  })
+  t.after(() => coordinator.dispose())
+  coordinator.change({ layout: 'first' })
+  await coordinator.flush()
+  coordinator.change({ layout: 'second' })
+  await coordinator.flush()
+  assert.deepEqual(ids, [
+    '00000000-0000-4000-8000-000000000000',
+    '00000000-0000-4000-8000-000000000000',
+    'ffffffff-ffff-4fff-bfff-ffffffffffff',
+  ])
+  assert.equal(generated, 2)
+})
 test('non-idempotent writes never retry automatically; definite 400 can be corrected', async () => {
   let calls = 0
   const c = createSaveCoordinator({ debounceMs: 10000, save: async value => { calls++; if (!value.ok) throw Object.assign(new Error('bad'), { status: 400 }); return { revision: 2 } } })

@@ -162,17 +162,17 @@
 
 ### 5.1 HomePage（`/blog`，pages/HomePage.jsx）
 
-- **数据**：挂载 `fetchWorkspaces()` + `fetchRecentPosts(8)`，文章通过 `fetchPosts({page,page_size:24,workspace_id,keyword})` 按页请求；服务端total驱动页码，无2000条总量上限。当前库 `?ws=` URL 记忆（`history.replaceState`，不刷新），未匹配回退第一个库。
-- **WorkspaceSwitcher**（本文件内组件）：触发按钮 + 下拉面板（库名/文章数/选中态蓝点、新建库内嵌表单 Enter/Esc、点外关闭）；创建成功自动切到新库。
+- **数据**：`useWorkspaceNavigation` 共享知识库列表，首页挂载时加载 `fetchRecentPosts(8)`。文章通过 `fetchPosts({page,page_size:24,workspace_id,keyword})` 分页，服务端 total 驱动页码。左侧切库更新 `?ws=`，未匹配时回退第一个库。
+- **知识库导航**：首页、新建、详情与编辑页的左侧栏目显示库名、文章数和当前库。长库名单行省略，完整名称可悬停查看。「新建知识库」打开名称表单，提交成功后自动切到新库，「新建文章」将当前库带入编辑器。发布或删除文章后刷新侧栏计数。
 - **搜索**：300ms 防抖通过 `fetchPosts` 的keyword参数搜索（**服务端全文、跨库**，命中显示所属库徽章）；`Ctrl/Cmd+K` 聚焦。非搜索态显示最近浏览横条（hover 预取）。
 - 卡片 hover/focus `prefetchPost`；骨架屏 stagger、空态引导新建。
-- 公共侧栏入口为知识库（子项：新建文章）/ 资产库（子项：Prompt/Skill）；独立管理页和门户管理卡片已移除，旧 `/admin` 地址重定向到 `/blog`。数据库与日志设置统一从 `/config` 操作。
+- 公共侧栏提供知识库、资产库、日记和书签入口。旧 `/admin` 地址重定向到 `/blog`。数据库与日志设置从 `/config` 操作。
 
 ### 5.2 PostDetail（`/post/:id`，pages/PostDetail.jsx，最重页面）
 
-- **三栏**：左文档树（dnd-kit 拖拽排序携带版本/幂等ID、单笔串行确认、乐观更新 + 失败重拉、展开状态 localStorage 记忆、右键菜单建子/同级/删除）+ 中正文 + 右 TOC（IntersectionObserver 高亮）；左右栏宽可拖（localStorage）。切库隔离：先取文章得知 workspace_id，再按库取树。
+- **三栏**：左侧文章目录、中间正文、右侧正文目录。文章目录靠近模块侧栏，采用紧凑行距，用连接线表示层级，高亮当前文章。标题筛选保留祖先路径，筛选时暂停拖拽，清空后恢复原展开状态。支持全部展开/折叠、右键建子文章/同级文章/删除，拖拽排序携带版本与幂等 ID，失败时重拉。左右栏宽和文章目录的展开状态记在 localStorage。已知所属库时正文和目录并行加载。目录按库共享 60 秒内存缓存，写入后刷新相应缓存。
 - **SWR**：挂载先 `takeCachedPost` 命中即渲染，后台重拉覆盖并 `setCachedPost`；同路由切文章只重建内容区（`key={post.id}`），外壳不动、`articleRef.scrollTo(0)` 复位。
-- **渲染**：`renderPostContent` 模块级 LRU 16 按正文缓存 `md.render` + 抽 h1-h6 生成 TOC；`buildWikiMap(tree)` → `applyWikiLinks` 解析双链（树后到自动补 href，未命中置灰不可点）；`MermaidRunner`（key 绑定 html）延迟 100ms 渲染图表；`dangerouslySetInnerHTML` 传 useMemo 稳定引用（防无关重渲染抹掉 mermaid SVG）。
+- **渲染**：首页提前请求当前库的目录。详情页将 `PostMarkdown` 与 Markdown、KaTeX、语法高亮依赖独立加载，左侧目录可先显示。正文缓存最多 16 个解析结果，从 h1-h6 提取页内目录，使用同库文章树解析双链。`MermaidRunner` 检测到图表时延迟 100ms 渲染。HTML 引用保持稳定，避免无关更新重建图表。
 - **lightbox**（自研）：事件委托捕获 `.prose-content img` 点击；`+/-/=` 缩放、滚轮缩放、Esc 关闭。
 - **反链区**：文末 `fetchBacklinks`，hover 预取；**子文章卡**列表（含 children 时）。
 - **单篇导出**（纯前端）：frontmatter + 图片 URL 绝对化（`/api/images/x` → `API_BASE + path`）→ Blob 下载 `<name>.md`。

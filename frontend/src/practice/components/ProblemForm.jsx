@@ -5,6 +5,7 @@
  * 解法编辑器（动态增删；名称/思路/复杂度快选+自由输入/按语言 Tab 的代码编辑器）。
  * 编辑保存通过聚合事务：题目、标签、解法和代码整体提交；冲突和失败保留本地输入。
  */
+import { createUuid } from '../../shared/uuid.js'
 import Select from '@/shared/ui/Select'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import CodeEditor from '@/shared/CodeEditor'
@@ -367,7 +368,7 @@ export default function ProblemForm({ problemId, dark, toast, tags, onCreateTag,
             language: code.language, code: code.code, note: code.note.trim() || null,
           })),
         })),
-        mutation_id: crypto.randomUUID(),
+        mutation_id: createUuid(),
       }
       requestRef.current = { mode: resourceRef.current ? 'update' : 'create', id: resourceRef.current, body, contentFingerprint }
       const result = await execute(requestRef.current)

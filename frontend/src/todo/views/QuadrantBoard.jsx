@@ -3,6 +3,7 @@
  * 交互逻辑照搬 MyTodo QuadrantBoard.tsx（碰撞检测优先任务卡、稳定高亮、
  * 乐观更新 + 失败回滚刷新），样式换 DouBlog 档位。
  */
+import { createUuid } from '../../shared/uuid.js'
 import { memo, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -316,10 +317,10 @@ export default function QuadrantBoard({ data, focusedId, cardHandlers, onAddFirs
 
     try {
       if (startQ != null && startQ !== targetQ) {
-        await onMove(activeTaskId, { ...flagsForQuadrant(targetQ), before_task_id: beforeTaskId, revision: activeTask.revision, mutation_id: crypto.randomUUID() })
+        await onMove(activeTaskId, { ...flagsForQuadrant(targetQ), before_task_id: beforeTaskId, revision: activeTask.revision, mutation_id: createUuid() })
         await onRefresh()
       } else if (list !== current[targetQ]) {
-        await onReorder(activeTaskId, { before_task_id: beforeTaskId, revision: activeTask.revision, mutation_id: crypto.randomUUID() })
+        await onReorder(activeTaskId, { before_task_id: beforeTaskId, revision: activeTask.revision, mutation_id: createUuid() })
         await onRefresh()
       }
     } catch (err) {

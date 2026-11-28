@@ -4,6 +4,7 @@
  * 完成（可填备注）/重开、改期、待迁移弹窗。
  * URL：?v=today（固定今日）或 ?v=today&view=day&date=YYYY-MM-DD（特定日期）。
  */
+import { createUuid } from '../../shared/uuid.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
@@ -129,7 +130,7 @@ export default function TodayView({ toast, dark }) {
     const q = Number(quadrant)
     try {
       await todoMoveTask(task.id, {
-        revision: task.revision, mutation_id: crypto.randomUUID(),
+        revision: task.revision, mutation_id: createUuid(),
         is_important: q === 1 || q === 2,
         is_urgent: q === 1 || q === 3,
       })

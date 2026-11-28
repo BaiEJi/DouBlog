@@ -1,3 +1,4 @@
+import { createUuid as uid } from '../shared/uuid.js'
 import MindMap from 'simple-mind-map'
 import Drag from 'simple-mind-map/src/plugins/Drag.js'
 import Select from 'simple-mind-map/src/plugins/Select.js'
@@ -16,7 +17,6 @@ for (const plugin of [PlainTextMeasure, Drag, Select, KeyboardNavigation, Associ
 }
 
 const clone = value => structuredClone(value)
-const uid = () => crypto.randomUUID()
 const validLayouts = new Set(LAYOUTS.map(([key]) => key))
 const editableFields = new Set(['text', 'note', 'tag', 'hyperlink', 'hyperlinkTitle', 'image', 'imageSize',
   'imageTitle', 'icon', 'fillColor', 'borderColor', 'borderWidth', 'borderDasharray', 'borderRadius',

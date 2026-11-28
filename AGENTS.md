@@ -146,7 +146,7 @@ bash shell/frontend/start.sh dev      # 开发模式
 | 图片/路径安全 | 越界路径（`C:/Windows/win.ini`、`../`）→ 404，`data/images/` 内正常文件 → 200；上传：正常 png → 200 且 URL 可取回，svg/空文件 → 400 |
 | 双链/导出 | 双链三种写法渲染 + 未找到置灰 + 代码块豁免；反链列表正确；导出 zip 解包含 frontmatter/嵌套目录/images 且图片 URL 已重写 |
 | 数据库切换 | 配置页 `/config`（或 `/admin`、curl）：测试连接 → 切到空 PG（应只剩默认库 0 文章）→ 切回 sqlite（原数据原封不动）→ 日志确认两次 uvicorn reload（`WARNING: WatchFilesReload detected changes` 或进程重启行） |
-| 知识库 | 首页选择器新建库 → 在新库发文章 → 默认库不可见 → 详情侧边栏仅同库文章 |
+| 知识库 | 左侧导航新建库 → 在新库发文章 → 默认库不可见 → 详情的文档树仅显示同库文章 |
 
 ---
 

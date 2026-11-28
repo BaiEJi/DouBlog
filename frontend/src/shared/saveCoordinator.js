@@ -1,5 +1,6 @@
+import { createUuid } from './uuid.js'
+
 const clone = value => structuredClone(value)
-const mutationId = () => globalThis.crypto.randomUUID()
 
 /** Resource-local serial writer. Automatic retries require explicit server idempotency. */
 export function createSaveCoordinator({ save, revision, debounceMs = 700, timeoutMs = 20000,
@@ -22,7 +23,7 @@ export function createSaveCoordinator({ save, revision, debounceMs = 700, timeou
   const delay = ms => new Promise(resolve => { wakeBackoff = resolve; backoffTimer = setTimeout(resolve, ms) })
   async function drain() {
     while (!disposed && latest !== undefined && !blocked) {
-      if (!flight) { flight = { snapshot: clone(latest), sequence, revision: state.revision, mutationId: mutationId() }; writeDraft() }
+      if (!flight) { flight = { snapshot: clone(latest), sequence, revision: state.revision, mutationId: createUuid() }; writeDraft() }
       notify({ status: 'saving', error: null })
       let attempt = 0
       for (;;) {

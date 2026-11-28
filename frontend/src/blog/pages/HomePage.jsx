@@ -1,11 +1,11 @@
 /**
- * 博客/知识库首页 /blog：卡片网格 + 知识库切换器 + 搜索 + 最近浏览。
- * （自 app/App.jsx 拆出；导航与布局由本页自绘，博客不出现其他系统入口。）
+ * 博客/知识库首页 /blog：文章卡片、搜索和最近浏览。
  */
-import Select from '@/shared/ui/Select'
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { Link } from 'react-router-dom'
-import { fetchPosts, fetchWorkspaces, createWorkspace, prefetchPost, fetchRecentPosts } from '../api'
+import { Link, useSearchParams } from 'react-router-dom'
+import { fetchPosts, prefetchPost, fetchRecentPosts, workspaceTreeOptions } from '../api'
+import { queryClient } from '@/shared/queryClient'
+import { useWorkspaceNavigation } from '../useWorkspaceNavigation'
 
 const Icons = {
   search: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>,
@@ -26,7 +26,7 @@ function PostCard({ post, workspaceName }) {
   const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
   return (
-    <Link to={`/post/${post.id}`} onPointerEnter={() => prefetchPost(post.id)} onFocus={() => prefetchPost(post.id)} className="group block">
+    <Link to={`/post/${post.id}`} state={{ workspaceId: post.workspace_id }} onPointerEnter={() => prefetchPost(post.id)} onFocus={() => prefetchPost(post.id)} className="group block">
       <article className="relative h-full p-6 rounded-2xl border border-black/5 dark:border-white/10 bg-white dark:bg-[#111] hover:border-black/10 dark:hover:border-white/20 transition-all duration-300 hover:shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:hover:shadow-[0_8px_30px_rgb(255,255,255,0.02)]">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2 min-w-0">
@@ -85,172 +85,63 @@ function PostSkeleton() {
 }
 
 // ─── Empty State ────────────────────────────────────────
-function EmptyState() {
+function EmptyState({ createUrl, searching }) {
   return (
     <div className="col-span-full flex flex-col items-center justify-center py-32 animate-fade-in">
       <div className="w-16 h-16 rounded-2xl bg-black/5 dark:bg-white/5 flex items-center justify-center mb-5 text-[#999] dark:text-[#666]">
         {Icons.doc}
       </div>
-      <h3 className="text-xl font-semibold text-[#111] dark:text-[#eee] mb-2">暂无文章</h3>
-      <p className="text-base text-[#666] dark:text-[#888] mb-6">创建你的第一篇文档开始使用</p>
-      <Link to="/create" className="inline-flex items-center gap-1.5 px-3.5 h-8 bg-amber-500/90 hover:bg-amber-500 text-white text-[12.5px] font-medium rounded-lg transition-colors">
+      <h3 className="text-xl font-semibold text-[#111] dark:text-[#eee] mb-5">{searching ? '未找到匹配的文章' : '暂无文章'}</h3>
+      {!searching && <Link to={createUrl} className="inline-flex items-center gap-1.5 px-4 h-9 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-lg">
         {Icons.plus} 新建文章
-      </Link>
+      </Link>}
     </div>
   )
 }
 
-// ─── Workspace Switcher：知识库切换/新建下拉 ─────────────
-function WorkspaceSwitcher({ workspaces, current, onSelect, onCreate }) {
-  const [open, setOpen] = useState(false)
-  const [creating, setCreating] = useState(false)
-  const [name, setName] = useState('')
-  const [error, setError] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const selectRef = useRef(null)
-  const createRef = useRef(null)
+export default function HomePage() {
+  const [searchParams] = useSearchParams()
+  const requestedWorkspace = searchParams.get('ws')
+  const { workspaces, workspace, isPending, createUrl } = useWorkspaceNavigation(requestedWorkspace, { useDefault: true })
+  const [recent, setRecent] = useState([])
+  const workspaceId = workspace?.id
+  const postCount = workspace?.post_count
 
-  const close = () => {
-    setCreating(false)
-    setOpen(false)
-    setName('')
-    setError('')
-    selectRef.current?.focus()
-  }
-  const submit = async event => {
-    event.preventDefault()
-    if (!name.trim() || submitting) return
-    setSubmitting(true)
-    setError('')
-    try {
-      const result = await onCreate(name.trim())
-      if (result.ok) close()
-      else setError(result.error || '创建失败')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '创建失败')
-    } finally {
-      setSubmitting(false)
+  useEffect(() => {
+    if (workspaceId != null && postCount > 0) {
+      void queryClient.prefetchQuery(workspaceTreeOptions(workspaceId))
     }
-  }
+  }, [workspaceId, postCount])
 
-  return (
-    <Select ref={selectRef} aria-label="切换知识库" className="max-w-52" prefix={Icons.folder}
-      open={open} onOpenChange={next => {
-        setOpen(next)
-        if (!next && creating) { setCreating(false); setName(''); setError('') }
-      }}
-      onInputKeyDown={event => {
-        if (open && !creating && event.key === 'Tab' && !event.shiftKey) {
-          event.preventDefault()
-          event.stopPropagation()
-          createRef.current?.focus()
-        }
-      }}
-      value={current?.id} placeholder="知识库"
-      options={workspaces.map(w => ({ value: w.id, label: w.name, count: w.post_count }))}
-      optionRender={({ data }) => (
-        <span className="flex items-center justify-between gap-4">
-          {data.label}
-          {data.count != null && <small className="text-stone-500 dark:text-stone-400 tabular-nums">{data.count}</small>}
-        </span>
-      )}
-      onChange={onSelect}
-      popupRender={menu => creating ? (
-        <form className="w-60 p-2" onSubmit={submit} onKeyDown={e => {
-          if (e.key === 'Escape') { e.stopPropagation(); close() }
-        }}>
-          <label className="block text-sm">
-            新知识库名称
-            <input autoFocus value={name} maxLength={50} placeholder="例如：读书笔记"
-              onChange={e => { setName(e.target.value); setError('') }}
-              className="mt-2 block w-full rounded-lg border border-black/10 bg-white px-3 py-2 dark:border-white/10 dark:bg-white/[0.04]" />
-          </label>
-          {error && <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{error}</p>}
-          <div className="mt-4 flex justify-end gap-2">
-            <button type="button" onClick={close} className="rounded-lg px-3 py-1.5 text-sm hover:bg-black/5 dark:hover:bg-white/10">取消</button>
-            <button disabled={!name.trim() || submitting} className="rounded-lg px-3 py-1.5 text-sm font-medium bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-900 disabled:opacity-40">
-              {submitting ? '创建中…' : '创建'}
-            </button>
-          </div>
-        </form>
-      ) : (
-        <>
-          {menu}
-          <button type="button" ref={createRef} className="db-select-menu-action"
-            onMouseDown={e => e.preventDefault()} onClick={() => setCreating(true)}
-            onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); close() } }}>
-            ＋ 新建知识库
-          </button>
-        </>
-      )}
-    />
-  )
+  useEffect(() => {
+    fetchRecentPosts(8)
+      .then(result => { if (result.success) setRecent(result.data) })
+      .catch(console.error)
+  }, [])
+
+  return <WorkspaceArticles key={requestedWorkspace} {...{ workspaces, workspace, isPending, createUrl, recent }} />
 }
 
-// ─── Home Page ──────────────────────────────────────────
-export default function HomePage({ dark, setDark }) {
+function WorkspaceArticles({ workspaces, workspace, isPending, createUrl, recent }) {
   const [posts, setPosts] = useState([])
-  const [recent, setRecent] = useState([])
-  const [workspaces, setWorkspaces] = useState([])
-  const [currentWs, setCurrentWs] = useState(() => {
-    const v = new URLSearchParams(window.location.search).get('ws')
-    return v ? parseInt(v) : null   // null = 默认库（后端 id 最小）
-  })
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [loadError, setLoadError] = useState('')
 
-  useEffect(() => {
-    Promise.all([fetchWorkspaces(), fetchRecentPosts(8)])
-      .then(([wsRes, rcRes]) => {
-        if (wsRes.success) setWorkspaces(wsRes.data)
-        if (rcRes.success) setRecent(rcRes.data)
-      })
-      .catch(err => console.error(err))
-      .finally(() => setLoading(false))
-  }, [])
-
-  // 当前知识库对象（未匹配到 ?ws= 时回退第一个）
-  const ws = useMemo(() => {
-    return workspaces.find(w => w.id === currentWs) || workspaces[0] || null
-  }, [workspaces, currentWs])
-
-  // 切库：更新 URL（不刷新页面）
-  const switchWs = (id) => {
-    setCurrentWs(id)
-    setPage(1)
-    const url = new URL(window.location)
-    url.searchParams.set('ws', id)
-    window.history.replaceState(null, '', url)
-  }
-
-  // 供切换器调用的创建回调（成功后自动切换到新库）
-  const handleCreateWs = async (name) => {
-    try {
-      const d = await createWorkspace(name)
-      if (d.success) {
-        setWorkspaces(prev => [...prev, d.data])
-        switchWs(d.data.id)
-        return { ok: true }
-      }
-      return { ok: false, error: d.message || '创建失败' }
-    } catch (e) {
-      return { ok: false, error: e.message }
-    }
-  }
-
   // 全文搜索：防抖走后端（标题/摘要/英文名/正文，跨所有知识库）
   const searchRef = useRef(null)
-  const workspaceId = ws?.id
+  const workspaceId = workspace?.id
   useEffect(() => {
     if (!workspaceId && !search.trim()) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       setLoading(true); setLoadError('')
       fetchPosts({ page, page_size: 24, keyword: search.trim(), workspace_id: search.trim() ? undefined : workspaceId }, { signal: controller.signal })
-        .then(data => { setPosts(data.items); setTotal(data.total) })
+        .then(data => {
+          if (!controller.signal.aborted) { setPosts(data.items); setTotal(data.total) }
+        })
         .catch(error => { if (!controller.signal.aborted) setLoadError(error.message) })
         .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     }, search.trim() ? 300 : 0)
@@ -271,7 +162,6 @@ export default function HomePage({ dark, setDark }) {
   }, [])
 
   const searching = !!search.trim()
-  const filtered = posts
 
   // 搜索结果需要显示所属库名
   const wsNameById = useMemo(() => {
@@ -280,18 +170,14 @@ export default function HomePage({ dark, setDark }) {
     return m
   }, [workspaces])
 
-  const wsCount = ws?.post_count ?? total
-
   return (
     <div className="min-h-0 bg-stone-50 dark:bg-[#100f0e] text-stone-800 dark:text-stone-100 animate-fade-in">
       {/* Nav */}
-      <div className="flex flex-wrap items-center gap-3 mb-6">
-        <h2 className="text-base font-semibold">知识库</h2>
-        <WorkspaceSwitcher workspaces={workspaces} current={ws} onSelect={switchWs} onCreate={handleCreateWs} />
-        <div className="relative flex-1 min-w-[180px] max-w-sm ml-auto">
-          <input ref={searchRef} type="search" placeholder="搜索全部内容 ⌘K" value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} className="w-full h-9 px-3 rounded-lg text-sm border border-black/10 dark:border-white/10 bg-white dark:bg-white/[0.04] outline-none" />
+      <div className="flex items-center justify-between gap-3 mb-6">
+        <div className="relative flex-1 max-w-sm">
+          <input ref={searchRef} type="search" aria-label="搜索全部内容" placeholder="搜索全部内容" value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} className="w-full h-9 px-3 rounded-lg text-sm border border-black/10 focus:border-black/30 dark:border-white/10 dark:focus:border-white/30 bg-white dark:bg-white/[0.04] outline-none" />
         </div>
-        <Link to={ws ? `/create?ws=${ws.id}` : '/create'} className="inline-flex items-center gap-1.5 px-4 h-9 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-lg">{Icons.plus}新建文章</Link>
+        <Link to={createUrl} className="inline-flex items-center gap-1.5 px-4 h-9 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-lg">{Icons.plus}新建文章</Link>
       </div>
 
       {/* Main */}
@@ -315,6 +201,7 @@ export default function HomePage({ dark, setDark }) {
                 <Link
                   key={r.id}
                   to={`/post/${r.id}`}
+                  state={{ workspaceId: r.workspace_id }}
                   onPointerEnter={() => prefetchPost(r.id)}
                   className="group flex items-center gap-2 pl-3 pr-3.5 py-2 rounded-xl border border-black/5 dark:border-white/10
                     bg-white dark:bg-[#111] hover:border-black/15 dark:hover:border-white/20 hover:shadow-sm transition-all max-w-full"
@@ -332,25 +219,22 @@ export default function HomePage({ dark, setDark }) {
           </div>
         )}
 
-        <div className="flex items-center gap-3 mb-6">
-          <h2 className="text-lg font-semibold text-[#111] dark:text-[#eee]">
-            {searching ? `搜索“${search.trim()}” · ${total} 条` : (ws ? ws.name : '全部文章')}
-          </h2>
-          {!loading && (
-            <span className="text-base text-[#999] dark:text-[#666] tabular-nums">{total} 篇</span>
-          )}
-        </div>
+        {!loading && !loadError && (workspace || searching) && (
+          <p className="mb-4 text-sm text-stone-500 dark:text-stone-400 tabular-nums">
+            {searching ? `搜索“${search.trim()}” · ${total} 篇` : `${total} 篇文章`}
+          </p>
+        )}
 
-        {loadError && <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">{loadError}</p>}
-        {loading ? (
+        {loadError ? <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">{loadError}</p> : null}
+        {isPending || (loading && (workspace || searching)) ? (
           <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4 stagger">
             {[1, 2, 3, 4, 5, 6].map(i => <PostSkeleton key={i} />)}
           </div>
-        ) : filtered.length === 0 ? (
-          <EmptyState />
+        ) : loadError || (!workspace && !searching) ? null : posts.length === 0 ? (
+          <EmptyState createUrl={createUrl} searching={searching} />
         ) : (
           <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-4 stagger">
-            {filtered.map(post => (
+            {posts.map(post => (
               <PostCard key={post.id} post={post} workspaceName={searching ? wsNameById[post.workspace_id] : undefined} />
             ))}
           </div>

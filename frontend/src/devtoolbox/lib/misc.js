@@ -74,15 +74,7 @@ function randomBytes(n) {
   return bytes
 }
 
-export function uuidV4() {
-  if (CRYPTO?.randomUUID) return CRYPTO.randomUUID()
-  // 回退：RFC 4122 v4 手搓（非安全上下文）
-  const h = randomBytes(16)
-  h[6] = (h[6] & 0x0f) | 0x40
-  h[8] = (h[8] & 0x3f) | 0x80
-  const hex = [...h].map(b => b.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
+export { createUuid as uuidV4 } from '../../shared/uuid.js'
 
 /** UUID v7：毫秒时间戳 + 随机（可排序，日志/数据库主键友好） */
 export function uuidV7() {

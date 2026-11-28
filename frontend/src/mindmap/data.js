@@ -1,3 +1,5 @@
+import { createUuid } from '../shared/uuid.js'
+
 // Product JSON stays independent of the canvas implementation.
 export const FORMAT = 'doublog.mindmap'
 export const SCHEMA_VERSION = 1
@@ -15,7 +17,7 @@ export const LAYOUTS = [
 ]
 
 export function newDocument(name = '中心主题') {
-  return { root: { data: { uid: crypto.randomUUID(), text: name, expand: true }, children: [] },
+  return { root: { data: { uid: createUuid(), text: name, expand: true }, children: [] },
     layout: 'mindMap', theme: { template: 'default', config: {} } }
 }
 

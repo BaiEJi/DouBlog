@@ -1,3 +1,4 @@
+import { createUuid } from '../../shared/uuid.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Select from '@/shared/ui/Select'
 import { accountGroupId, GROUP_NAME_LIMIT, UNGROUPED } from './groups.js'
@@ -5,7 +6,7 @@ import { I } from './ui'
 
 function GroupDialog({ entry, onCommit, onClose, onSaved }) {
   const dialog = useRef(null)
-  const [id] = useState(() => entry?.id || crypto.randomUUID())
+  const [id] = useState(() => entry?.id || createUuid())
   const [name, setName] = useState(entry?.name || '')
   const [deleting, setDeleting] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
   useEffect(() => {

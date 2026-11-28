@@ -2,6 +2,7 @@
  * 快捷录入盒（Memos 式）：自动增高 textarea + 本子/心情/天气/模板 + 今日引导问题，
  * Ctrl/Cmd+Enter 立即落库，成功后抖进时间线顶部。随记必须选日记本。
  */
+import { createUuid } from '../../../shared/uuid.js'
 import { useEffect, useRef, useState } from 'react'
 import Select from '@/shared/ui/Select'
 import { MOODS, TemplateSelect } from '../kit'
@@ -48,7 +49,7 @@ export default function QuickCapture({ journals, activeJournal, onSaved }) {
     if (wx?.weather) payload.weather = wx.weather
     if (wx?.location) payload.location = wx.location
     const fingerprint = JSON.stringify(payload)
-    if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, body: { ...payload, mutation_id: crypto.randomUUID() } }
+    if (requestRef.current?.fingerprint !== fingerprint) requestRef.current = { fingerprint, body: { ...payload, mutation_id: createUuid() } }
     try {
     const d = await diaryCreate(requestRef.current.body)
     if (!d.success) throw new Error(d.message || '保存失败')

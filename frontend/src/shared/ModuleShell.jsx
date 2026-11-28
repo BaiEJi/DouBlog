@@ -74,12 +74,16 @@ function NavItem({ item, activeKey, onSelect, accent, depth = 0, keyMatch = true
   const active = selected || hasSelectedChild
   const showChildren = item.children?.length > 0 && (!isSection || item === activeSection)
   const cls = `module-nav-item flex items-center gap-2.5 w-full min-h-9 px-2.5 py-2 rounded-xl text-sm text-left transition-colors ${active ? `${ACCENTS[accent] || ACCENTS.slate} font-medium` : 'text-stone-600 dark:text-stone-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'}`
-  const content = <>{item.icon || <span className="w-4 h-4 shrink-0 flex items-center justify-center" aria-hidden="true">{depth ? '·' : '▦'}</span>}<span className="truncate">{item.label}</span>{item.badge != null && <span className="ml-auto text-[11px] tabular-nums">{item.badge}</span>}</>
+  const content = <>
+    {item.icon || <span className="w-4 h-4 shrink-0 flex items-center justify-center" aria-hidden="true">{depth ? '·' : '▦'}</span>}
+    <span className="min-w-0 truncate">{item.label}</span>
+    {item.badge != null && <span className="ml-auto shrink-0 text-[11px] tabular-nums">{item.badge}</span>}
+  </>
   const select = () => (item.onClick || onSelect)?.(item.key)
   return (
     <div>
       <div className="flex items-center gap-0.5">
-        {item.to ? <Link to={item.to} className={cls} aria-current={selected ? 'page' : undefined}>{content}</Link>
+        {item.to ? <Link to={item.to} className={cls} title={item.title} aria-current={selected ? 'page' : undefined}>{content}</Link>
           : <button type="button" className={cls} aria-current={selected ? 'page' : undefined} onClick={select}>{content}</button>}
         {showChildren && <button type="button" className="shrink-0 w-8 h-8 grid place-items-center rounded-lg text-stone-500 dark:text-stone-400 hover:bg-black/5 dark:hover:bg-white/5 transition-colors" aria-label={`${expanded ? '收起' : '展开'}${item.label}`} aria-expanded={expanded} onClick={() => setExpanded(v => !v)}><svg className={`w-4 h-4 transition-transform duration-200 ${expanded ? '' : '-rotate-90'}`} viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M6 8l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg></button>}
       </div>
@@ -111,7 +115,7 @@ function RailItem({ item, activeKey, onSelect, accent, activeSection }) {
     : <button type="button" className={cls} aria-current={selected ? 'page' : undefined} aria-label={item.label} title={item.label} onClick={select}>{railGlyph(item)}</button>
 }
 
-export default function ModuleShell({ module, dark, setDark, children }) {
+export default function ModuleShell({ module, dark, setDark, children, compactLeft = false }) {
   const base = MODULES[module]
   const [navigation, setNavigation] = useState(null)
   const { pathname } = useLocation()
@@ -122,7 +126,7 @@ export default function ModuleShell({ module, dark, setDark, children }) {
     ? applyBadges(config.items || [{ key: module, label: config.title }], navigation.badges)
     : (config.items || [{ key: module, label: config.title }])
   const activeKey = config.activeKey || findByPath(items, pathname)?.key || items[0]?.key
-  const activeSection = findActiveSection(items, pathname)
+  const activeSection = items.find(item => item.key === config.activeSectionKey) || findActiveSection(items, pathname)
   return (
     <NavigationContext.Provider value={setNavigation}>
       <div className="module-shell min-h-screen bg-stone-50 dark:bg-[#100f0e] text-stone-800 dark:text-stone-100">
@@ -188,7 +192,11 @@ export default function ModuleShell({ module, dark, setDark, children }) {
             />
           )}
         </aside>
-        <div className="module-main flex-1 min-w-0"><div className="module-content mx-auto w-full max-w-[1700px] px-10 py-8"><ModuleErrorBoundary resetKey={pathname}>{children}</ModuleErrorBoundary></div></div>
+        <div className="module-main flex-1 min-w-0">
+          <div className={`module-content mx-auto w-full max-w-[1700px] pr-10 py-8 ${compactLeft ? 'pl-4' : 'pl-10'}`}>
+            <ModuleErrorBoundary resetKey={pathname}>{children}</ModuleErrorBoundary>
+          </div>
+        </div>
       </div>
     </NavigationContext.Provider>
   )

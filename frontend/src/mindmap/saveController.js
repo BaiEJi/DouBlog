@@ -1,3 +1,4 @@
+import { createUuid } from '../shared/uuid.js'
 import { validateDocument } from './data.js'
 
 const clone = value => structuredClone(value)
@@ -32,7 +33,7 @@ export function createSaveController({ id, revision, document, save, onState = (
     schedule()
   }
   async function attempt() {
-    if (!request) request = { document: clone(current), revision, mutation_id: crypto.randomUUID(), generation }
+    if (!request) request = { document: clone(current), revision, mutation_id: createUuid(), generation }
     const active = request
     emit('saving')
     let timeout

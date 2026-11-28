@@ -2,7 +2,8 @@ import { useDeferredValue, useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import CodeEditor from '@/shared/CodeEditor'
 import md, { renderMermaidDiagrams, applyWikiLinks, buildWikiMap } from '@/shared/md'
-import { apiFetch, invalidatePost } from '@/blog/api'
+import { apiFetch, invalidatePost, invalidateWorkspaceTree } from '@/blog/api'
+import { useWorkspaceNavigation } from '../useWorkspaceNavigation'
 import { useEditorShortcuts } from '../editor/useEditorShortcuts'
 import { useEditorEnhancements, BLOCK_TEMPLATES } from '../editor/useEditorEnhancements'
 
@@ -48,6 +49,8 @@ const TOOLBAR_BTNS = [
 export default function EditPost({ dark, setDark }) {
   const navigate = useNavigate()
   const { id } = useParams()
+  const [workspaceId, setWorkspaceId] = useState(null)
+  useWorkspaceNavigation(workspaceId)
   const [title, setTitle] = useState('')
   const [revision, setRevision] = useState(null)
   const [name, setName] = useState('')
@@ -77,6 +80,7 @@ export default function EditPost({ dark, setDark }) {
           setParentId(p.parent_id ? String(p.parent_id) : '')
           setStatus(p.status || 'published')
           const wsId = p.workspace_id
+          setWorkspaceId(wsId)
           return apiFetch(`/api/posts/tree${wsId ? `?workspace_id=${wsId}` : ''}`).then(r => r.json())
         }
         setLoadError(postRes?.message || '文章不存在')
@@ -186,7 +190,8 @@ export default function EditPost({ dark, setDark }) {
       const data = await res.json()
       if (data.success) {
         invalidatePost(id)   // 内容已变：让详情页 SWR 拉新
-        navigate(`/post/${id}`)
+        void invalidateWorkspaceTree(workspaceId)
+        navigate(`/post/${id}`, { state: { workspaceId } })
       } else {
         setServerError(data.message || '保存失败')
       }
@@ -393,6 +398,7 @@ export default function EditPost({ dark, setDark }) {
         <div className="flex items-center justify-between mt-6">
           <Link
             to={`/post/${id}`}
+            state={{ workspaceId }}
             className="px-4 py-2 text-sm text-[#666] dark:text-[#888] hover:text-[#111] dark:hover:text-[#eee] transition-colors"
           >
             取消

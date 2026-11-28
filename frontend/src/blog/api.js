@@ -1,5 +1,6 @@
-import { apiFetch } from '@/shared/client'
+import { apiFetch, readEnvelope } from '@/shared/client'
 import { getDataIdentity } from '@/shared/dataEpoch'
+import { queryClient } from '@/shared/queryClient'
 
 export { apiFetch, API_BASE } from '@/shared/client'
 
@@ -38,8 +39,8 @@ export async function fetchAllPosts({ pageSize = 100, maxPosts = Infinity } = {}
  * 知识库（Workspace）管理，均返回统一信封 {success, code, message, data}
  */
 
-export async function fetchWorkspaces() {
-  const res = await apiFetch('/api/workspaces')
+export async function fetchWorkspaces(options) {
+  const res = await apiFetch('/api/workspaces', options)
   return res.json()
 }
 
@@ -63,10 +64,27 @@ export async function searchPosts(keyword, workspaceId) {
  * 拉取指定知识库的文章树（不传 workspace_id = 默认知识库）
  */
 
-export async function fetchPostTree(workspaceId) {
+export async function fetchPostTree(workspaceId, options) {
   const q = workspaceId ? `?workspace_id=${workspaceId}` : ''
-  const res = await apiFetch(`/api/posts/tree${q}`)
+  const res = await apiFetch(`/api/posts/tree${q}`, options)
   return res.json()
+}
+
+export function workspaceTreeOptions(workspaceId) {
+  return {
+    queryKey: ['blog', 'post-tree', getDataIdentity(), String(workspaceId)],
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const response = await apiFetch(`/api/posts/tree?workspace_id=${encodeURIComponent(workspaceId)}`, { signal })
+      const revision = response.headers.get('X-Tree-Revision')
+      return { nodes: await readEnvelope(response), revision: revision === null ? undefined : Number(revision) }
+    },
+  }
+}
+
+export function invalidateWorkspaceTree(workspaceId) {
+  if (workspaceId != null) return queryClient.invalidateQueries({ queryKey: workspaceTreeOptions(workspaceId).queryKey })
 }
 
 /**
