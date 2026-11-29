@@ -316,7 +316,7 @@ JSON 列过滤走 `cast(String).like('%"tag"%')`；`ensure_migrations` 为存量
 | 统计 | 总篇数/总字数/当前连续/最长连续/本月篇数/本数（口径均排除回收站与归档） |
 | 导出 | 全量 Markdown zip（按 `本子/日期-ID.md` 组织，frontmatter 含日期/心情/标签/天气/位置） |
 | 模板 / 引导问题 | 内置 5 个模板（晨间/晚间/周回顾/感恩/自由书写）；21 条引导问题按日期确定性轮换（无状态） |
-| 天气 / 位置 | 前端 open-meteo + 浏览器定位采集（用户点按钮才触发），后端只存白名单字段（数字保留 5 位小数、字符串 ≤80 字符） |
+| 天气 / 位置 | 前端 Open-Meteo 天气采集，根据浏览器定位或用户选定的城市获取，后端只存白名单字段（数字保留 5 位小数、字符串 ≤80 字符） |
 
 ### 数据模型（`app/blog/diary/models.py`）
 
@@ -372,7 +372,7 @@ JSON 输出与比较语义完全一致（字典序即时间序，月/年过滤 `
   HeatmapView（GitHub 式热力图）、StatsView（指标卡+纯 SVG 柱状/折线+年度回顾）、ShareDialog、kit.jsx
 - `PublicShare.jsx`（`/diary/s/:token`）：免登录只读页，裸 fetch 直连不走 apiFetch
 - `api.js` 全走 apiFetch；例外 `diaryPublicShare`（裸 fetch）与 `diaryExportZip`（blob 下载）
-- `api-entry.js`：open-meteo 天气采集（点按钮才请求定位，坐标只发天气 API）
+- `api-entry.js` 和 `WeatherButton.jsx`：点天气按钮开始获取，浏览器定位不可用时可以选择城市。城市名称用于 Open-Meteo 搜索，坐标用于天气查询。
 
 ### 测试（`backend/tests/blog/diary/test_diary.py`，27 例）
 

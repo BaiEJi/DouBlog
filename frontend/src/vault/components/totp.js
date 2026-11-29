@@ -1,5 +1,5 @@
 /**
- * TOTP（RFC 6238）客户端实现 —— WebCrypto HMAC-SHA1，零第三方依赖。
+ * TOTP（RFC 6238）客户端实现，使用 @noble/hashes 的 HMAC-SHA1。
  * 零知识：密钥只在内存中参与运算，不出本设备。
  *
  * 支持：
@@ -7,7 +7,8 @@
  * - otpauth:// URI 解析（totp/htop，取 secret/issuer/label/digits/period）
  */
 
-const te = new TextEncoder()
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha1 } from '@noble/hashes/legacy.js'
 
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 
@@ -69,12 +70,12 @@ export function looksLikeBase32Secret(v) {
 export async function totpNow(secretB32, { digits = 6, period = 30, atMs = Date.now() } = {}) {
   const keyBytes = base32Decode(secretB32)
   if (!keyBytes.length) throw new Error('空密钥')
-  const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'])
   const counter = Math.floor(atMs / 1000 / period)
   const msg = new Uint8Array(8)
   let c = counter
   for (let i = 7; i >= 0; i--) { msg[i] = c & 0xff; c = Math.floor(c / 256) }
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg))
+  const mac = hmac(sha1, keyBytes, msg)
+  keyBytes.fill(0)
   // RFC 4226 动态截断
   const offset = mac[mac.length - 1] & 0x0f
   const bin = ((mac[offset] & 0x7f) << 24) | (mac[offset + 1] << 16) | (mac[offset + 2] << 8) | mac[offset + 3]

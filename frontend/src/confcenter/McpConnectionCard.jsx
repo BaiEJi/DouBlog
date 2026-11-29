@@ -1,3 +1,4 @@
+import { copyText } from '@/shared/clipboard.js'
 export default function McpConnectionCard({ module, toast }) {
   const authorization = 'Bearer <YOUR_TOKEN>'
   const example = JSON.stringify({ mcpServers: { [module.server_name]: {
@@ -5,8 +6,8 @@ export default function McpConnectionCard({ module, toast }) {
   } } }, null, 2)
   const label = 'text-xs font-medium text-stone-500 dark:text-stone-400'
   async function copy(config) {
-    try { await navigator.clipboard.writeText(config); toast('MCP 配置已复制') }
-    catch { toast('请展开 JSON 示例后手动复制', 'error') }
+    if (await copyText(config)) toast('MCP 配置已复制')
+    else { toast('请展开 JSON 示例后手动复制', 'error') }
   }
   return <section aria-label="MCP 接入配置" className="min-w-0 rounded-2xl border border-black/[0.07] bg-white p-5 dark:border-white/[0.07] dark:bg-white/[0.025]">
     <div className="flex items-center justify-between gap-2">

@@ -9,6 +9,7 @@
  * - P2：模式分组（本地模板过滤）、键盘导航（j/k/Enter//）、无限滚动、日志告警、trace 时间线
  * 过滤全部下推后端；直方图/模式/导出与列表共用同一组查询参数。
  */
+import { copyText } from '@/shared/clipboard.js'
 import Select from '@/shared/ui/Select'
 import VirtualList from '../shared/VirtualList'
 import usePolling from '../shared/usePolling'
@@ -533,7 +534,7 @@ function LogRow({ log, term, selected, newFlash, expanded, onToggle, onKvFilter,
   const [stackOpen, setStackOpen] = useState(false)
   const copyJson = async (e) => {
     e.stopPropagation()
-    try { await navigator.clipboard.writeText(JSON.stringify(log)); setCopied(true); setTimeout(() => setCopied(false), 1200) } catch { /* 剪贴板不可用忽略 */ }
+    if (await copyText(JSON.stringify(log))) { setCopied(true); setTimeout(() => setCopied(false), 1200) }
   }
   const multiline = log.message.includes('\n')
   const firstLine = multiline ? log.message.split('\n')[0] : log.message

@@ -1,6 +1,7 @@
 /**
  * 分享弹层：选有效期 → 创建链接（一键复制）→ 可撤销。
  */
+import { copyText } from '@/shared/clipboard.js'
 import { useEffect, useState } from 'react'
 import { diaryShare, diaryRevokeShare } from '../api'
 
@@ -66,7 +67,7 @@ export default function ShareDialog({ entry, onClose }) {
                 className="flex-1 h-9 px-3 text-xs font-mono bg-white dark:bg-white/[0.04] border border-black/10 dark:border-white/10 rounded-lg outline-none text-stone-600 dark:text-stone-300" />
               <button
                 onClick={async () => {
-                  try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { }
+                  if (await copyText(url)) { setCopied(true); setTimeout(() => setCopied(false), 1500) }
                 }}
                 className="px-3 h-9 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-xs font-medium">
                 {copied ? '已复制 ✓' : '复制'}

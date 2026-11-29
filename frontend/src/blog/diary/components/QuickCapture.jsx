@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import Select from '@/shared/ui/Select'
 import { MOODS, TemplateSelect } from '../kit'
 import { diaryCreate, diaryTemplates, diaryPrompt } from '../api'
-import { fetchWeather } from '../api-entry'
+import WeatherButton from './WeatherButton'
 
 export default function QuickCapture({ journals, activeJournal, onSaved }) {
   const [content, setContent] = useState('')
@@ -17,7 +17,6 @@ export default function QuickCapture({ journals, activeJournal, onSaved }) {
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState(false)
   const [wx, setWx] = useState(null)          // {weather, location}
-  const [wxState, setWxState] = useState('')  // '' | getting | done | denied
   const taRef = useRef(null)
   const requestRef = useRef(null)
   const [error, setError] = useState('')
@@ -31,13 +30,6 @@ export default function QuickCapture({ journals, activeJournal, onSaved }) {
     diaryTemplates().then(d => d.success && setTemplates(d.data))
     diaryPrompt().then(d => d.success && setPrompt(d.data.prompt))
   }, [])
-
-  const grabWeather = async () => {
-    setWxState('getting')
-    const got = await fetchWeather()
-    if (got) { setWx(got); setWxState('done') }
-    else setWxState('denied')
-  }
 
   const submit = async () => {
     const text = content.trim()
@@ -55,7 +47,7 @@ export default function QuickCapture({ journals, activeJournal, onSaved }) {
     if (!d.success) throw new Error(d.message || '保存失败')
     requestRef.current = null; setError('')
     if (d.success) {
-      setContent(''); setMood(''); setWx(null); setWxState('')
+      setContent(''); setMood(''); setWx(null)
       onSaved(d.data)
       taRef.current?.focus()
     }
@@ -108,12 +100,10 @@ export default function QuickCapture({ journals, activeJournal, onSaved }) {
           ))}
         </div>
         {/* 天气 */}
-        <button onClick={grabWeather} title="记录当前天气与位置"
+        <WeatherButton weather={wx?.weather} onChange={setWx}
           className={'h-6 px-2 rounded-full text-[11.5px] border transition-colors ' +
-            (wxState === 'done' ? 'border-rose-500/30 text-rose-600 dark:text-rose-400 bg-rose-500/10'
-              : 'border-black/[0.06] dark:border-white/[0.08] text-stone-400 hover:text-stone-600 dark:hover:text-stone-300')}>
-          {wxState === 'getting' ? '定位中…' : wxState === 'done' ? `${wx.weather.text} ${Math.round(wx.weather.temp)}°` : wxState === 'denied' ? '🚫定位' : '🌤️天气'}
-        </button>
+            (wx ? 'border-rose-500/30 text-rose-600 dark:text-rose-400 bg-rose-500/10'
+              : 'border-black/[0.06] dark:border-white/[0.08] text-stone-400 hover:text-stone-600 dark:hover:text-stone-300')} />
         {/* 模板 */}
         <TemplateSelect templates={templates} onInsert={body => {
           setContent(text => (text ? text + '\n\n' : '') + body)

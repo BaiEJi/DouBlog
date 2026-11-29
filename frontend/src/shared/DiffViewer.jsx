@@ -1,3 +1,4 @@
+import { copyText } from './clipboard.js'
 import VirtualList from './VirtualList'
 import useComputation from './useComputation'
 
@@ -11,7 +12,7 @@ export default function DiffViewer({ a = '', b = '', view = 'side', ignoreCase =
     <div className="flex items-center gap-3 text-xs my-3" role="status">
       {pending ? <span className="text-stone-500 dark:text-stone-400">计算中，可继续编辑…<button onClick={cancel} className="ml-3 underline">取消</button></span> : error ? <span className="text-red-600 dark:text-red-400">{error}</span>
         : <><span className="text-emerald-600 dark:text-emerald-400">+{result?.stats.added || 0}</span><span className="text-red-600 dark:text-red-400">−{result?.stats.removed || 0}</span><span className="text-stone-500 dark:text-stone-400">={result?.stats.unchanged || 0}</span></>}
-      {result && <button className="ml-auto text-stone-500 dark:text-stone-400 hover:underline" onClick={() => navigator.clipboard.writeText(result.unifiedText).catch(() => {})}>复制完整补丁</button>}
+      {result && <button className="ml-auto text-stone-500 dark:text-stone-400 hover:underline" onClick={() => copyText(result.unifiedText)}>复制完整补丁</button>}
     </div>
     {!error && <div className="rounded-xl overflow-hidden border border-black/[0.07] dark:border-white/[0.07] bg-white dark:bg-white/[0.025] font-mono text-[12.5px]">
       <VirtualList items={view === 'side' ? pairs : rows} height={height} estimateSize={24} renderItem={row => view === 'side' ? <div className="grid grid-cols-2">

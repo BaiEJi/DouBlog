@@ -1,9 +1,11 @@
+import { copyText } from './clipboard.js'
+
 // ─── 剪贴板（N 秒自动覆写清理；绝不写 console）──────────
 let clipboardClearTimer = 0
 let clipboardGeneration = 0, ownedClipboard = null
 async function clearMatchingClipboard(text) {
   if (!text) return
-  try { if (await navigator.clipboard.readText() === text) await navigator.clipboard.writeText('') } catch { /* permission denied */ }
+  try { if (await navigator.clipboard?.readText?.() === text) await navigator.clipboard.writeText('') } catch { /* permission denied */ }
 }
 export function clearSensitiveClipboard() {
   clipboardGeneration += 1; clearTimeout(clipboardClearTimer)
@@ -20,12 +22,9 @@ export const CLIPBOARD_OPTIONS = [
 export function makeClipboardCopier(clearMs) {
   return async (text) => {
     const generation = clipboardGeneration
-    try {
-      await navigator.clipboard.writeText(text)
-    } catch {
-      return false
-    }
+    if (!await copyText(text)) return false
     if (generation !== clipboardGeneration) { await clearMatchingClipboard(text); return false }
+    if (!navigator.clipboard?.readText) return true
     ownedClipboard = text
     clearTimeout(clipboardClearTimer)
     if (clearMs > 0) {

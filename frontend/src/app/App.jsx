@@ -10,6 +10,7 @@
  * - AuthGate 对已确认会话的路由切换做乐观放行，不再整页替换 fallback；
  * - 认证超时/网络失败/5xx/坏 JSON 归为 unavailable（重试路径），仅 401 视为未登录。
  */
+import { copyText } from '@/shared/clipboard.js'
 import { lazy, Suspense, useState, useEffect, useCallback, useSyncExternalStore } from 'react'
 import { BrowserRouter, Routes, Route, useLocation, Navigate, Link, matchPath } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -190,18 +191,7 @@ export default function App() {
         btn.textContent = '已复制'
         setTimeout(() => { btn.textContent = '复制' }, 1500)
       }
-      if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(text).then(showCopied)
-      } else {
-        const ta = document.createElement('textarea')
-        ta.value = text
-        ta.style.cssText = 'position:fixed;left:-9999px'
-        document.body.appendChild(ta)
-        ta.select()
-        document.execCommand('copy')
-        document.body.removeChild(ta)
-        showCopied()
-      }
+      void copyText(text).then(ok => { if (ok) showCopied() })
     }
     document.addEventListener('click', handler)
     return () => document.removeEventListener('click', handler)

@@ -10,7 +10,7 @@ import { getDataIdentity } from '@/shared/dataEpoch'
 import md, { renderMermaidDiagrams } from '@/shared/md'
 import { diaryCreate, diaryUpdate, diaryDelete, diaryTemplates, diaryPrompt, diaryUpsertSummary } from '../api'
 import { MOODS, Icon, Confirm, TemplateSelect } from '../kit'
-import { fetchWeather } from '../api-entry'
+import WeatherButton from './WeatherButton'
 
 const p2 = n => String(n).padStart(2, '0')
 
@@ -104,11 +104,6 @@ export default function Editor({ entry, journals, onClose, onSaved, onDeleted })
 
   const html = useMemo(() => ({ __html: md.render(content || '') }), [content])
 
-  const grabWeather = async () => {
-    const got = await fetchWeather()
-    if (got) { setWeather(got.weather); setLocation(got.location); dirtyRef.current = true }
-  }
-
   return (
     <div className="fixed inset-0 z-40 bg-stone-100/80 dark:bg-black/60 backdrop-blur-sm flex justify-end"
       onClick={close}>
@@ -186,10 +181,11 @@ export default function Editor({ entry, journals, onClose, onSaved, onDeleted })
             {isSummary && (
               <span className="px-2 h-8 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11.5px] inline-flex items-center">📝 每日总结</span>
             )}
-            <button onClick={grabWeather} title="记录天气与位置"
-              className="h-8 px-2.5 rounded-lg text-xs border border-black/10 dark:border-white/10 text-stone-500 hover:text-stone-700 dark:hover:text-stone-300">
-              {weather ? `${weather.text || ''} ${weather.temp != null ? Math.round(weather.temp) + '°' : ''}` : '🌤️ 天气'}
-            </button>
+            <WeatherButton weather={weather} onChange={result => {
+              dirtyRef.current = true
+              setWeather(result.weather)
+              setLocation(result.location)
+            }} className="h-8 px-2.5 rounded-lg text-xs border border-black/10 dark:border-white/10 text-stone-500 hover:text-stone-700 dark:hover:text-stone-300" />
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <TemplateSelect className="ml-auto" templates={templates} onInsert={body => {

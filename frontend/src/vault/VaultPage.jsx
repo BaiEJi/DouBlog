@@ -16,7 +16,7 @@ import {
 } from './api'
 import {
   unlockVault, encryptBlob, decryptBlob, createVaultIntakeKey, rememberVaultIntakeKey,
-  cancelVaultCrypto,
+  cancelVaultCrypto, releaseVaultKey,
 } from './components/crypto'
 import { analyzeSecurity } from './components/core'
 import { buildSiteOptions, loginName, matchesSite, normalizeSiteName } from './components/accountBook.js'
@@ -117,6 +117,7 @@ export default function VaultPage() {
     session.invalidate()
     reloadGeneration.current += 1
     cancelVaultCrypto(); clearPwnedCache(); clearVaultClipboard()
+    releaseVaultKey(vekRef.current)
     vekRef.current = null
     categoryNonce.current = undefined
     replaceCustom([])
@@ -132,7 +133,8 @@ export default function VaultPage() {
     readAccount()
     const unsubscribe = subscribeDataEpoch(lockNow)
     return () => {
-      unsubscribe(); session.invalidate(); reloadGeneration.current += 1; vekRef.current = null
+      unsubscribe(); session.invalidate(); reloadGeneration.current += 1
+      releaseVaultKey(vekRef.current); vekRef.current = null
       cancelVaultCrypto(); clearVaultClipboard(); clearPwnedCache()
     }
   }, [session, lockNow, readAccount])
@@ -593,6 +595,7 @@ function GeneralTab({ prefs, setPrefs, account }) {
         <label className="block text-[12px] font-medium text-stone-500 mb-1.5">复制后自动清理剪贴板</label>
         <Select aria-label="剪贴板清除时间" className="w-full" value={prefs.clipboard} onChange={v => set('clipboard', v)}
           options={CLIPBOARD_OPTIONS.map(o => ({ value: o.key, label: o.label }))} />
+        {!navigator.clipboard?.readText && <p className="mt-1.5 text-[11px] text-stone-400">当前浏览器支持复制，清理请在系统剪贴板中操作。</p>}
       </div>
       <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.06]">
         <h4 className="text-[12px] font-medium text-stone-500 mb-2">安全属性</h4>

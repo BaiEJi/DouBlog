@@ -299,6 +299,8 @@ api.js 走 apiFetch（admin 接口走统一登录会话）；网关调用（sk-�
 
 工作台进入 /pulse，公共侧栏提供监控总览、服务器和掉线事件。服务器与端点可直达详情页，事件筛选随 URL 保存。表单复用公共模态和 Select，组件统一通过 pulse/api.js 请求数据并使用共享 QueryClient。状态每 5 秒刷新，图表只在端点详情有历史时加载。详见[模块文档](docs/modules/pulse.md)。
 
+普通 HTTP 可使用密码库、复制和思维导图粘贴。全站文本复制通过 `shared/clipboard.js` 处理，密码库自动清理剪贴板依赖浏览器的读取能力。日记无法定位时可以选择城市。
+
 ### 密码库 MCP
 
 配置中心展示密码库的账号清单和日常操作工具，使用通用的 Streamable HTTP 接入配置。[接入和工具](docs/modules/vault.md#mcp-接入)

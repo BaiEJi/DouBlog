@@ -1,3 +1,4 @@
+import { copyText } from '../shared/clipboard.js'
 import { createUuid as uid } from '../shared/uuid.js'
 import MindMap from 'simple-mind-map'
 import Drag from 'simple-mind-map/src/plugins/Drag.js'
@@ -183,6 +184,7 @@ export async function createEditor({ el, document: initialDocument, dark = false
     enableShortcutOnlyWhenMouseInSvg: true, enableDblclickBackToRootNode: false,
     defaultInsertSecondLevelNodeText: '分支主题', defaultInsertBelowSecondLevelNodeText: '子主题',
     beforeTextEdit: () => !isReadOnly,
+    beforeShortcutRun: key => key === 'Control+v' && !navigator.clipboard?.read,
     customCheckEnableShortcut: event => !isReadOnly && !event.isComposing &&
       (event.target === window.document.body || core.editNodeClassList.some(name => event.target.classList?.contains(name))),
     customHyperlinkJump: link => { if (safeUrl(link) && link) window.open(link, '_blank', 'noopener,noreferrer') },
@@ -284,10 +286,39 @@ export async function createEditor({ el, document: initialDocument, dark = false
     }
     changed()
   }
+  function pasteFromEvent(event) {
+    if (navigator.clipboard?.read || isReadOnly || !event.clipboardData ||
+      event.target?.closest?.('input, textarea, [contenteditable="true"], [role="dialog"]')) return
+    if (!el.contains(event.target) && !(event.target === document.body && core.keyCommand.isInSvg)) return
+    const text = event.clipboardData.getData('text/plain')
+    if (text) {
+      event.preventDefault()
+      const parsed = core.opt.customHandleClipboardText(text)
+      if (parsed?.simpleMindMap) core.execCommand('INSERT_MULTI_CHILD_NODE', [], parsed.data)
+      else if (parsed) core.execCommand('INSERT_CHILD_NODE', false, [], { text: parsed })
+      return
+    }
+    const image = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'))
+    if (!image) return
+    event.preventDefault()
+    const targets = [...core.renderer.activeNodeList]
+    void core.opt.handleNodePasteImg(image).then(({ url, size }) => {
+      if (!destroyed) {
+        for (const node of targets) {
+          if (core.renderer.findNodeByUid(node.getData('uid')) === node) {
+            core.execCommand('SET_NODE_IMAGE', node, { url, title: '', width: size.width, height: size.height })
+          }
+        }
+      }
+    }).catch(onError)
+  }
+  document.addEventListener('paste', pasteFromEvent)
+
   async function writeClipboard(data) {
-    if (!data || !navigator.clipboard?.writeText) return
-    try { await navigator.clipboard.writeText(JSON.stringify({ simpleMindMap: true, data })) }
-    catch { onError(new Error('系统剪贴板不可用，节点已保留在导图内部剪贴板，可继续粘贴')) }
+    if (!data) return
+    if (!await copyText(JSON.stringify({ simpleMindMap: true, data }))) {
+      onError(new Error('系统剪贴板不可用，节点已保留在导图内部剪贴板，可继续粘贴'))
+    }
   }
   function captureClipboard() {
     hideEdit()
@@ -705,6 +736,7 @@ export async function createEditor({ el, document: initialDocument, dark = false
       clearTimeout(notifyTimer); clearTimeout(miniTimer); cancelAnimationFrame(miniFrame)
       observer.disconnect()
       minimapEl?.removeEventListener('click', miniClick)
+      document.removeEventListener('paste', pasteFromEvent)
       miniCanvas?.remove(); miniViewport?.remove(); tooltip.remove()
       for (const event of ['mousedown', 'dblclick']) el.removeEventListener(event, readonlyPointer, true)
       for (const [name, callback] of listeners) core.off(name, callback)

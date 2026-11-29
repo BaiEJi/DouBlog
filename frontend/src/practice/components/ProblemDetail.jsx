@@ -4,6 +4,7 @@
  * 同时导出 MdBlock（md.render + prose-content + mermaid 补画）与 CodeBlock
  * （pre>code + highlight.js 渐进高亮 + 复制），供复习页 / 编辑预览复用。
  */
+import { copyText } from '@/shared/clipboard.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import md, { renderMermaidDiagrams } from '@/shared/md'
 import hljs from 'highlight.js/lib/common'
@@ -42,12 +43,10 @@ export function CodeBlock({ code, language }) {
   useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current) }, [])
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code || '')
-      setCopied(true)
-      if (copiedTimer.current) clearTimeout(copiedTimer.current)
-      copiedTimer.current = setTimeout(() => setCopied(false), 1500)
-    } catch { /* 剪贴板不可用（非安全上下文）时静默 */ }
+    if (!await copyText(code || '')) return
+    setCopied(true)
+    if (copiedTimer.current) clearTimeout(copiedTimer.current)
+    copiedTimer.current = setTimeout(() => setCopied(false), 1500)
   }
 
   return (

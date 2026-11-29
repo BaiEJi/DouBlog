@@ -14,6 +14,7 @@
  * 配置类字段（auth/请求/响应/探活）用 JSON 编辑，失焦校验。
  * 接口全部走 ./api（admin，Basic Auth）；网关调用（sk-）是给外部调用方的，不在本页。
  */
+import { copyText } from '@/shared/clipboard.js'
 import Select from '@/shared/ui/Select'
 import { createContext, useContext, useId, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -1360,9 +1361,7 @@ function Tokens({ setErr }) {
           </div>
           <div className="flex gap-2">
             <input readOnly value={issued.key} className={`${inputCls} w-full font-mono`} />
-            <button className={btn} onClick={() => {
-              navigator.clipboard?.writeText(issued.key)
-            }}>复制</button>
+            <button className={btn} onClick={() => copyText(issued.key)}>复制</button>
           </div>
           <div className="mt-3 text-[11.5px] text-stone-400">
             调用方式：POST /api/apihub/gw/apis/&#123;slug&#125;，Header Authorization: Bearer sk-…

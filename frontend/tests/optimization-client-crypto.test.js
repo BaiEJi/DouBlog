@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { apiFetch, apiJson, ApiError } from '../src/shared/client.js'
 import { getDataEpoch, advanceDataEpoch, getDataIdentity, setDataContext, isDataContextStale } from '../src/shared/dataEpoch.js'
 import { argon2id } from '@noble/hashes/argon2.js'
-import { unlockVault, decryptBlob, encryptBlob, DEFAULT_KDF, toB64 } from '../src/vault/components/crypto.js'
+import { createVaultIntakeKey, createVaultMaterial, unlockVault, decryptBlob, encryptBlob, releaseVaultKey,
+  rememberVaultIntakeKey, DEFAULT_KDF, fromB64, toB64 } from '../src/vault/components/crypto.js'
+import { totpNow } from '../src/vault/components/totp.js'
 import { pwnedCount, clearPwnedCache } from '../src/vault/components/hibp.js'
 import { createPositionWriter } from '../src/gamemap/board/positionWriter.js'
 import { makeClipboardCopier, clearVaultClipboard } from '../src/vault/components/clipboard.js'
@@ -72,6 +75,41 @@ test('legacy Argon2id account and ciphertext unlock identically, key remains non
   const encrypted = await encryptBlob(key,record); assert.deepEqual(await decryptBlob(key,encrypted),record)
   await assert.rejects(unlockVault(account,'wrong-password')); derived.fill(0); vek.fill(0)
 })
+test('Vault without SubtleCrypto shares AES and legacy RSA records with the native implementation', async () => {
+  const browserCrypto = globalThis.crypto
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  const password = 'http-test-fixture'
+  const { account } = await createVaultMaterial(password)
+  const nativeKey = await unlockVault(account, password)
+  const testEntry = { service: 'HTTP 中文账号', password: { value: 'test only' } }
+  const sealed = await encryptBlob(nativeKey, testEntry)
+  const rsa = { name: 'RSA-OAEP', hash: 'SHA-256' }
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true, value: { getRandomValues: browserCrypto.getRandomValues.bind(browserCrypto) },
+  })
+  let fallbackSealed
+  try {
+    const key = await unlockVault(account, password)
+    assert.deepEqual(await decryptBlob(key, sealed), testEntry)
+    fallbackSealed = await encryptBlob(key, testEntry)
+    const material = await createVaultIntakeKey(key)
+    rememberVaultIntakeKey(key, material)
+    const publicKey = await browserCrypto.subtle.importKey('spki', fromB64(material.public_key), rsa, false, ['encrypt'])
+    const raw = browserCrypto.getRandomValues(new Uint8Array(32))
+    const wrapped = await browserCrypto.subtle.encrypt(rsa, publicKey, raw)
+    const entryKey = await browserCrypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt'])
+    const nonce = browserCrypto.getRandomValues(new Uint8Array(12))
+    const cipher = await browserCrypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, entryKey,
+      new TextEncoder().encode(JSON.stringify(testEntry)))
+    const legacy = { n: toB64(nonce), ct: Buffer.concat([Buffer.from('DouBlogVaultRSA1'), Buffer.from(wrapped), Buffer.from(cipher)]).toString('base64') }
+    assert.deepEqual(await decryptBlob(key, legacy), testEntry)
+    assert.equal((await totpNow('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', { digits: 8, atMs: 59000 })).code, '94287082')
+    releaseVaultKey(key)
+    await assert.rejects(decryptBlob(key, sealed), { name: 'AbortError' })
+  } finally { Object.defineProperty(globalThis, 'crypto', descriptor) }
+  assert.deepEqual(await decryptBlob(nativeKey, fallbackSealed), testEntry)
+})
+
 test('HIBP never persists complete hashes, sends only prefix, cache resets on lock', async () => {
   const original = globalThis.fetch, oldStorage = globalThis.localStorage
   const writes=[],removed=[]; globalThis.localStorage={setItem:(...args)=>writes.push(args),removeItem:key=>removed.push(key)}

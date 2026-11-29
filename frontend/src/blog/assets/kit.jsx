@@ -61,26 +61,7 @@ export function diffLines(aText, bText, cap = 1500) {
 }
 
 /** 复制到剪贴板（带降级），返回是否成功 */
-export async function copyText(text) {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch { /* 走降级 */ }
-  try {
-    const ta = document.createElement('textarea')
-    ta.value = text
-    ta.style.cssText = 'position:fixed;left:-9999px'
-    document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    document.body.removeChild(ta)
-    return true
-  } catch {
-    return false
-  }
-}
+export { copyText } from '@/shared/clipboard.js'
 
 export const KIND_META = {
   prompt: { label: 'Prompt', icon: '◈', chip: 'bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-400' },

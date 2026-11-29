@@ -7,6 +7,8 @@
  * 网络不可达/接口异常返回 -1（语义：未知，而非安全）。
  */
 
+import { sha1 } from '@noble/hashes/legacy.js'
+
 const CACHE_KEY = 'doublog.hibp.v1'
 let cache = Object.create(null)
 let generation = 0
@@ -18,9 +20,9 @@ function loadCache() {
   return cache
 }
 
-async function sha1Hex(text) {
-  const digest = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text))
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase()
+function sha1Hex(text) {
+  const digest = sha1(new TextEncoder().encode(text))
+  return [...digest].map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase()
 }
 
 /**
@@ -31,7 +33,7 @@ export async function pwnedCount(password, { signal } = {}) {
   const token = generation
   try {
     if (signal?.aborted) return -1
-    const hash = await sha1Hex(password)
+    const hash = sha1Hex(password)
     if (token !== generation || signal?.aborted) return -1
     const c = loadCache()
     if (hash in c) return c[hash]

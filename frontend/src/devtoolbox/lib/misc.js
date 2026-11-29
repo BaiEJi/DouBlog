@@ -1,19 +1,10 @@
+import { copyText as copy } from '@/shared/clipboard.js'
 /**
  * 通用工具：剪贴板/下载、UTF-8 安全的 Base64、字节格式化、HTML 转义、随机生成器。
  */
 
 export async function copyText(text) {
-  if (navigator.clipboard && window.isSecureContext) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.style.cssText = 'position:fixed;left:-9999px'
-  document.body.appendChild(ta)
-  ta.select()
-  document.execCommand('copy')
-  document.body.removeChild(ta)
+  if (!await copy(text)) throw new Error('剪贴板不可用')
 }
 
 export function downloadText(filename, text, mime = 'text/plain;charset=utf-8') {
