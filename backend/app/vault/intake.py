@@ -50,10 +50,17 @@ class IntakeMaterial(BaseModel):
         return self
 
 
+def _oaep():
+    return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+
+
+def unwrap_intake_key(private_key, envelope):
+    return private_key.decrypt(envelope, _oaep())
+
+
 def seal_entry(public_key, entry):
     key = AESGCM.generate_key(bit_length=256)
     nonce = urandom(12)
-    envelope = load_intake_public_key(public_key).encrypt(
-        key, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+    envelope = load_intake_public_key(public_key).encrypt(key, _oaep())
     ciphertext = AESGCM(key).encrypt(nonce, orjson.dumps(entry), None)
     return {'n': b64encode(nonce).decode(), 'ct': b64encode(INTAKE_PREFIX + envelope + ciphertext).decode()}

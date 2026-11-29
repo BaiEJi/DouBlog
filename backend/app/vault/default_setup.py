@@ -31,7 +31,7 @@ def _wrap_key(key, content):
     return {'n': b64encode(nonce).decode(), 'ct': b64encode(ciphertext).decode()}
 
 
-def check_fixed_material(params, salt, wrapped):
+def unwrap_fixed_material(params, salt, wrapped):
     # Backups can contain attacker-supplied Argon2 costs. Bound server work
     # before deriving a key, while accepting reasonable older configurations.
     if not (1 <= params['t'] <= 8 and 8192 <= params['m'] <= 131072 and 1 <= params['p'] <= 4):
@@ -44,6 +44,11 @@ def check_fixed_material(params, salt, wrapped):
         raise ValueError('备份必须使用当前固定主密码') from None
     if len(content) != 32:
         raise ValueError('备份的库密钥长度无效')
+    return content
+
+
+def check_fixed_material(params, salt, wrapped):
+    unwrap_fixed_material(params, salt, wrapped)
 
 
 def create_default_material():

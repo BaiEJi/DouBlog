@@ -1,4 +1,4 @@
-"""零知识密码库（账号材料/条目密文/审计）。"""
+"""密码库：账号材料、条目密文和审计。"""
 
 import json
 import orjson
@@ -12,11 +12,7 @@ from app.shared.timestamps import _iso
 
 
 class VaultAccount(Base):
-    """Vault 账号（单行）：仅存零知识加密材料——KDF 参数/盐 + 被包裹的 VEK。
-
-    自定义初始化由客户端生成材料，后端默认初始化会在服务端包裹新库密钥。
-    添加密码工具用接收公钥将输入加密。
-    """
+    """Vault 账号（单行）：KDF 参数和盐、被包裹的 VEK、加密目录及旧版接收材料。"""
     __tablename__ = 'vault_accounts'
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

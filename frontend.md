@@ -299,11 +299,9 @@ api.js 走 apiFetch（admin 接口走统一登录会话）；网关调用（sk-�
 
 工作台进入 /pulse，公共侧栏提供监控总览、服务器和掉线事件。服务器与端点可直达详情页，事件筛选随 URL 保存。表单复用公共模态和 Select，组件统一通过 pulse/api.js 请求数据并使用共享 QueryClient。状态每 5 秒刷新，图表只在端点详情有历史时加载。详见[模块文档](docs/modules/pulse.md)。
 
-### 密码库本地 MCP
+### 密码库 MCP
 
-frontend/tools/run-vault-mcp.mjs 是运行在 Agent 设备上的 stdio 入口。它通过配置中心令牌连接 DouBlog，复用密码库的 crypto.js、搜索、身份、安全分析、改密历史和 TOTP 逻辑。浏览器和本地 MCP 共用加密分组、自定义类别和备份格式。[接入和工具](docs/modules/vault.md#mcp-接入)
-
-新建密码库时为远端 `add_password` 自动生成并登记接收公钥。浏览器和本地 MCP 都能读取该工具保存的条目，登记的接收私钥由内存里的库密钥解开。
+配置中心展示密码库的账号清单和日常操作工具，使用通用的 Streamable HTTP 接入配置。[接入和工具](docs/modules/vault.md#mcp-接入)
 
 ## 6. 样式与主题
 

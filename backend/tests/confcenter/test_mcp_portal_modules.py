@@ -1,21 +1,15 @@
 import hashlib
 import json
-from base64 import b64encode
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from app.vault.default_setup import create_default_material
+from app.vault.intake import seal_entry
 
 
 ADMIN = '/api/confcenter/mcp'
 SECRET = 'fixture-sensitive-value'
 VAULT_MATERIAL = create_default_material()
-VAULT_KEY = VAULT_MATERIAL['kdf_salt']
-
-
-def vault_box(number):
-    return {'n': b64encode(bytes([number]) * 12).decode(), 'ct': b64encode(bytes([number]) * 32).decode()}
-
 
 TOOLS = {
     'blog': {'search_knowledge', 'read_knowledge', 'read_knowledge_batch', 'list_diary_journals',
@@ -25,7 +19,7 @@ TOOLS = {
     'gamemap': {'search_games', 'list_chapters', 'get_chapter_brief'},
     'confcenter': {'search_config_catalog'},
     'system': {'get_runtime_status', 'get_portal_layout'},
-    'vault': {'get_vault_status', 'list_vault_audit', 'list_vault_entries', 'read_vault_data'},
+    'vault': {'find_password', 'list_passwords'},
     'sdklogs': {'get_log_activity', 'list_log_alerts'},
     'pwsvc': {'list_password_projects', 'get_project_health', 'list_project_users'},
     'apihub': {'list_api_catalog', 'get_gateway_health'},
@@ -41,8 +35,7 @@ WRITES = {
     'gamemap': {'save_game', 'save_chapter'},
     'confcenter': {'create_namespace', 'save_config_entry', 'delete_config_entry'},
     'system': {'save_portal_layout'},
-    'vault': {'add_password', 'set_vault_trash_state', 'manage_vault_entry', 'save_vault_data',
-              'manage_vault_attachments', 'manage_vault_backup'},
+    'vault': {'create_group', 'add_password', 'update_password', 'delete_password'},
     'sdklogs': {'acknowledge_alerts'},
     'pwsvc': {'update_project_profile', 'set_project_user_status'},
     'apihub': {'set_api_enabled'},
@@ -65,7 +58,7 @@ def _seed(app):
     from app.pwsvc.models import PwsvcProject, PwsvcType, PwsvcUser, PwsvcValidateLog
     from app.sdklogs.models import SdkAlert, SdkLog
     from app.steamidler.models import SteamidlerAccount
-    from app.vault.models import VaultAccount, VaultAttachment, VaultAuditLog, VaultItem
+    from app.vault.models import VaultAccount, VaultItem
     from app.shared.timestamps import _utcnow
 
     with Session(app.state.engine, expire_on_commit=False) as session:
@@ -84,11 +77,13 @@ def _seed(app):
         problem = PracticeProblem(id='mcp-qa-problem', title='检查算法', created_at=_utcnow(), updated_at=_utcnow())
         project = PwsvcProject(name='演示项目', api_key_hash=SECRET, api_key_prefix='fixture')
         upstream = ApihubSystem(name='本机示例服务', slug='mcp-fixture', base_url='https://example.test')
-        item = VaultItem(blob=json.dumps(vault_box(1)), favorite=True)
+        public_key = json.loads(VAULT_MATERIAL['intake_key'])['public_key']
+        item = VaultItem(blob=json.dumps(seal_entry(public_key, {
+            'service': '测试邮箱', 'username': 'fixture-vault@example.test', 'password': {'value': SECRET},
+        })), favorite=True)
         account = VaultAccount(**VAULT_MATERIAL)
         session.add_all([post, diary, journal, bookmark, asset, game, map_row, problem, project, upstream, item, account])
         session.flush()
-        attachment = VaultAttachment(item_id=item.id, blob=json.dumps(vault_box(4)), size=10)
         chapter = Chapter(game_id=game.id, title='第一章', order_index=1)
         character = Character(game_id=game.id, name='旅人')
         policy = PwsvcType(project_id=project.id, name='测试策略')
@@ -108,17 +103,16 @@ def _seed(app):
             PwsvcValidateLog(project_id=project.id, username='QA', valid=True, ip=SECRET),
             api,
             SdkLog(ts=_utcnow(), level=40, level_text='ERROR', sys_name='scope.qa', message=SECRET, fields={'key': SECRET}),
-            alert, user, attachment,
+            alert, user,
             SteamidlerAccount(steamid='76561198000000000', account_name='测试账号', refresh_token=SECRET,
                               shared_secret=SECRET, idle_appids='[570]', farmed_seconds=1200),
-            VaultAuditLog(action='create', item_id=item.id),
         ])
         session.commit()
         return {'post': post.id, 'diary': diary.id, 'journal': journal.id, 'bookmark': bookmark.id, 'asset': asset.id,
                 'game': game.id, 'chapter': chapter.id,
                 'map': map_row.id, 'root': root_id, 'problem': problem.id, 'project': project.id,
                 'upstream': upstream.id, 'namespace': namespace, 'alert': alert.id, 'api': api.id,
-                'vault': item.id, 'vault_attachment': attachment.id, 'user': user.id}
+                'vault': item.id, 'user': user.id}
 
 
 def _rpc(client, module, headers, method, **params):
@@ -194,10 +188,8 @@ def test_all_portal_modules_discover_and_execute_on_scoped_tokens(app, auth_head
             ('confcenter', 'search_config_catalog', {'namespace': ids['namespace']}, 'items'),
             ('system', 'get_runtime_status', {}, 'database'),
             ('system', 'get_portal_layout', {}, 'revision'),
-            ('vault', 'get_vault_status', {}, 'items'),
-            ('vault', 'list_vault_audit', {}, 'items'),
-            ('vault', 'list_vault_entries', {}, 'items'),
-            ('vault', 'read_vault_data', {'action': 'get', 'item_id': ids['vault']}, 'blob'),
+            ('vault', 'find_password', {'query': '测试邮箱'}, 'items'),
+            ('vault', 'list_passwords', {}, 'items'),
             ('sdklogs', 'get_log_activity', {'sys_name': 'scope.qa'}, 'items'),
             ('sdklogs', 'list_log_alerts', {}, 'items'),
             ('pwsvc', 'list_password_projects', {'keyword': '演示'}, 'items'),
@@ -221,11 +213,8 @@ def test_all_portal_modules_discover_and_execute_on_scoped_tokens(app, auth_head
         assert len(data) == sum(map(len, TOOLS.values()))
         assert data['read_knowledge']['next_offset'] == 8000
         assert data['read_map_outline']['items'][0]['parent_id'] == ids['root']
-        assert data['get_vault_status']['favorites'] == 1
-        assert 'blob' not in data['list_vault_entries']['items'][0]
-        assert data['read_vault_data']['blob'] == vault_box(1)
-        assert _call(client, 'vault', entries['vault'][1], 'read_vault_data', action='unlock')['kdf_salt'] == VAULT_KEY
-        assert _call(client, 'vault', entries['vault'][1], 'read_vault_data', action='list')['items'][0]['blob'] == vault_box(1)
+        assert data['find_password']['items'][0]['id'] == ids['vault']
+        assert 'password' not in data['find_password']['items'][0]
         assert data['list_idle_profiles']['items'][0]['idle_appids'] == [570]
         assert data['get_project_health']['success'] == 1
         assert data['compute_text_hash']['hex'] == hashlib.sha256(b' hello\n').hexdigest()
@@ -271,8 +260,6 @@ def test_portal_write_tools_persist_and_retry(app, auth_headers, monkeypatch):
         def invoke(module, tool_name, *, use_receipt=True, **args):
             if use_receipt:
                 args['mutation_id'] = f'portal-QA-{module}-{tool_name}'
-                if module == 'vault' and 'action' in args:
-                    args['mutation_id'] += '-' + args['action']
             checked.add(tool_name)
             result = _call(client, module, tokens[module], tool_name, **args)
             assert SECRET not in json.dumps(result)
@@ -338,34 +325,12 @@ def test_portal_write_tools_persist_and_retry(app, auth_headers, monkeypatch):
 
         layout = invoke('system', 'save_portal_layout', revision=0, groups=[{'name': '常用', 'cards': [{'key': 'todo'}]}])
         assert layout['revision'] == 1
-        assert invoke('vault', 'manage_vault_entry', action='favorite', item_id=ids['vault'], favorite=False,
-                      expected_key=VAULT_KEY, expected_item_nonce=vault_box(1)['n'])['favorite'] is False
-        assert invoke('vault', 'set_vault_trash_state', item_id=ids['vault'], trashed=True)['trashed']
-        assert not _call(client, 'vault', tokens['vault'], 'set_vault_trash_state',
-                         item_id=ids['vault'], trashed=False, mutation_id='restore-vault-QA')['trashed']
-        assert invoke('vault', 'manage_vault_entry', action='mark_used', item_id=ids['vault'],
-                      expected_key=VAULT_KEY, expected_item_nonce=vault_box(1)['n'])['last_used_at']
-        for directory, marker in (('group', 5), ('category', 6)):
-            assert invoke('vault', 'save_vault_data', action=directory, expected_key=VAULT_KEY,
-                          expected_nonce=None, blob=vault_box(marker))['nonce'] == vault_box(marker)['n']
-        saved_vault = invoke('vault', 'save_vault_data', action='entry', expected_key=VAULT_KEY, blob=vault_box(7))
-        guard = {'expected_key': VAULT_KEY, 'item_id': saved_vault['id'], 'expected_item_nonce': saved_vault['nonce']}
-        file = invoke('vault', 'manage_vault_attachments', action='add', **guard, blob=vault_box(8), size=7)
-        assert invoke('vault', 'manage_vault_attachments', action='list', use_receipt=False,
-                      item_id=saved_vault['id'])['items'][0]['id'] == file['id']
-        assert invoke('vault', 'manage_vault_attachments', action='get', use_receipt=False,
-                      attachment_id=file['id'])['blob'] == vault_box(8)
-        assert invoke('vault', 'manage_vault_attachments', action='delete', **guard, attachment_id=file['id'])['id'] == file['id']
-        _call(client, 'vault', tokens['vault'], 'set_vault_trash_state', **guard,
-              trashed=True, mutation_id='trash-new-vault-QA')
-        assert invoke('vault', 'manage_vault_entry', action='purge', **guard)['attachments_purged']
-        backup = invoke('vault', 'manage_vault_backup', action='export', use_receipt=False)
-        restored = invoke('vault', 'manage_vault_backup', action='restore',
-                          expected_snapshot=backup['snapshot'], backup=backup['backup'])
-        assert restored == {'imported_items': 1, 'imported_attachments': 1}
-        saved = invoke('vault', 'add_password', use_receipt=False, name='测试密码', username='demo', password=SECRET)
-        assert saved['id'] > 0
-        assert SECRET not in client.get('/api/vault/items', headers=auth_headers).text
+        group = invoke('vault', 'create_group', use_receipt=False, name='工作')
+        saved = invoke('vault', 'add_password', use_receipt=False, name='测试密码', username='demo',
+                       password=SECRET, group_id=group['id'])
+        assert invoke('vault', 'update_password', use_receipt=False, item_id=saved['id'], username='demo2')['id'] == saved['id']
+        assert invoke('vault', 'delete_password', use_receipt=False, item_id=saved['id'])['trashed']
+        assert SECRET not in client.get('/api/vault/items?trash=1', headers=auth_headers).text
         assert invoke('sdklogs', 'acknowledge_alerts', alert_ids=[ids['alert']])['acked'] == 1
         assert invoke('pwsvc', 'update_project_profile', project_id=ids['project'], name='项目已更新')['name'] == '项目已更新'
         assert invoke('pwsvc', 'set_project_user_status', project_id=ids['project'],

@@ -403,12 +403,16 @@ async def trash_item(item_id: int):
         item = db.session.query(VaultItem).filter(VaultItem.id == item_id).first()
         if not item:
             return api_response(None, 404, '条目不存在')
-        if item.deleted_at is None:
-            item.deleted_at = datetime.now(timezone.utc)
-            _audit('trashed', item.id)
-            db.session.commit()
+        trash_entry_record(item)
+        db.session.commit()
         return api_response(item.to_dict())
     return await run_db(_retry_locked(_impl))
+
+
+def trash_entry_record(item):
+    if item.deleted_at is None:
+        item.deleted_at = datetime.now(timezone.utc)
+        _audit('trashed', item.id)
 
 
 @router.post('/items/{item_id}/restore')

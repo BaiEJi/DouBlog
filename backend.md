@@ -60,7 +60,7 @@ backend/
 │   │   ├── routes/            # posts / images / workspaces / export
 │   │   └── services/          # tree_order（children_order+ROOT_ID）/ view_count / audit / migrations(列级迁移钩子)
 │   │   ├── diary/             # 日记子域：models(diary_diaries) + routes + ensure_migrations（2026-10-17 并入）
-│   ├── vault/                 # 密码库（零知识）：models + routes
+│   ├── vault/                 # 密码库：models + routes + mcp_api
 │   ├── pwsvc/                 # 密码服务（轮换密码）：models + routes（derive/限流/日志）+ ensure_migrations
 │   ├── sdklogs/               # 日志接收（lizysdk 服务端）：models(sdklogs_*) + routes（写者线程/死信/保留）
 │   ├── subs/                  # 订阅管理（CrownFlow 迁移）：models + routes（每日支出摘要线程）
@@ -88,11 +88,9 @@ Pulse 的 HTTP 请求和后台持久化使用独立 SDK 池，数据库会话仍
 
 ### 密码库的 MCP
 
-密码库服务端 MCP 提供密文分页同步和管理。条目、目录及附件写入复用浏览器 API 的存储逻辑。写入回执与密文事务一起提交，回执只含条目 ID、版本等元数据。库、条目、目录和快照分别用盐、nonce 或哈希检查并发版本。自定义类别新增可空的 category_catalog 密文列。
+`/mcp/vault` 提供账号清单、新增分组与密码的新增、查找、修改、软删。`list_passwords` 只返回账号摘要。MCP 沿用密码库令牌授权，与网页共用加密条目和分组目录。处理请求时在内存中解开库密钥，兼容早期接收公钥格式，审计只记录动作和条目 ID。
 
-`add_password` 通过模块令牌调用。它用 `vault_accounts.intake_key` 的 RSA-OAEP 公钥包裹记录的随机 AES-GCM 密钥，提交加密条目后仅返回 ID。接收私钥由客户端的 VEK 加密，服务器可用公钥添加记录。新库在初始化时登记接收材料，接收材料随加密备份保存。
-
-app/vault/default_setup.py 持有后台固定主密码。初始化生成随机库密钥及接收密钥材料并保存包裹密文。解锁接口核对固定主密码后返回包裹材料，条目继续在客户端解密。导入时验证备份中的主密码包裹能用同一个固定密码解开。
+`app/vault/default_setup.py` 使用固定主密码包裹随机生成的库密钥。网页解锁接口核对主密码后返回包裹材料，浏览器解开库密钥。导入时，后端验证备份中的包裹密钥能用当前主密码解开。
 
 ## 3. 数据库设计
 
@@ -292,7 +290,7 @@ slug = 从根到本节点的 `name` 路径，如 `/java/java8`。
 - 与文章体系零耦合；表 `diary_journals` + `diary_diaries`（日期 YYYY-MM-DD 字符串，mood 枚举，word_count 保存时按 CJK 逐字+西文按词重算；随记必选本）；迁移由 blog `ensure_migrations` 链式调用
 - 模块细节（22 端点/分册/置顶/归档/回收站/分享/统计/ensure_migrations 迁移）见 `docs/modules/blog.md` 日记子域节
 
-## 10.45 Vault（零知识密码库，app/vault/；四表含 vault_attachments，附件 每文件最多 5 MiB，密文限额计入两层 Base64、purge 级联，详见 docs/modules/vault.md）
+## 10.45 Vault（密码库，app/vault/；四表含 vault_attachments，附件 每文件最多 5 MiB，密文限额计入两层 Base64、purge 级联，详见 docs/modules/vault.md）
 
 - vault_attachments 存储加密附件，备份 v2 在一致快照中读取账号、全部条目和附件。恢复在同一事务中重建附件关联，旧版 v1 仍可读取。CSV 批量追加校验本次预览的账号快照。
 - `vault_accounts.group_catalog` 保存客户端加密的分组目录，存量库启动时幂等补充可空 TEXT 列。分组变更在事务中核对当前库和旧目录随机数，目录随账号材料进入加密备份。条目归属保存在条目密文内。

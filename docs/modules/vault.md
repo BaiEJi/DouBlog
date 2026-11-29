@@ -1,4 +1,4 @@
-# Vault 模块文档（零知识密码库）
+# Vault 模块文档（密码库）
 
 > 更新日期：**2026-11-21**，依据当前代码（`backend/app/vault/`、`backend/tests/vault/`、`frontend/src/vault/`）与 `docs/vault-design.md` 整理。
 > 威胁模型与算法规范详见 `docs/vault-design.md`；本文件是"代码现状"的模块级快照。
@@ -7,60 +7,29 @@
 
 ## MCP 接入
 
-在「配置中心 → MCP 配置 → 密码库」启用所需工具并签发模块令牌。DouBlog 的 `/mcp/vault` 使用 Streamable HTTP，提供 10 个工具。Agent 所在设备通过本地 stdio 使用 10 个管理工具。它复用浏览器的加密、检索和安全分析代码。使用 `find_password` 的 `view=secrets` 可直接读取一个账号的明文密码、历史密码、TOTP 密钥、备份码及机密字段。
+在「配置中心 → MCP 配置 → 密码库」启用要用的工具并签发模块令牌。MCP 地址是 `/mcp/vault`，传输方式为 Streamable HTTP，请求头为 `Authorization: Bearer <YOUR_TOKEN>`。直接复制页面中的 MCP 接入配置即可。
 
-只需保存密码时，在同一页面开启 **添加密码**（`add_password`），使用标准 HTTP 接入配置。初始化时会自动生成接收公钥。之后工具使用原有 MCP 令牌，填写 `name` 和 `password` 即可提交，`username` 和 `website` 可选。密码保持原样，含前后空格。工具直接返回新增条目 ID。
-
-这条工具调用会把原文交给 DouBlog。服务收到后立即用接收公钥加密，数据库和审计只保存密文或条目编号。接收私钥由库密钥加密，随加密备份保存。其他账号管理使用下方的本地 stdio。
-
-使用项目支持的 Node.js 版本，在 frontend 安装依赖。在普通 MCP 客户端的配置中将以下示例的占位符替换为本机值。服务地址可填写远端 DouBlog 的 /mcp/vault。令牌和主密码在 Agent 所在设备提供。
-
-```json
-{
-  "mcpServers": {
-    "vault-local": {
-      "command": "node",
-      "args": ["/absolute/DouBlog/frontend/tools/run-vault-mcp.mjs"],
-      "env": {
-        "DOUBLOG_VAULT_MCP_URL": "https://doublog.example/mcp/vault",
-        "DOUBLOG_VAULT_MCP_TOKEN": "<密码库模块令牌>",
-        "DOUBLOG_VAULT_MASTER_PASSWORD": "<密码库主密码>",
-        "DOUBLOG_VAULT_BACKUP_DIR": "/absolute/vault-backups"
-      }
-    }
-  }
-}
-```
-
-| 本地工具 | 功能 |
+| 工具 | 调用参数 |
 |---|---|
-| `create_category` | 传 `name` 新建分类，返回分类 ID |
-| `create_password` | 传 `service` 新建账号，可填写 `username`、`site_name`、`category` 和 `password`。省略密码时自动生成 20 位密码 |
-| `find_password` | 用 `query` 搜索或用 `item_id` 看详情。用 `view=secrets` 读明文密码，用 `view=totp` 取动态验证码。关键词匹配多个账号时返回候选列表 |
-| `update_password` | 传 `item_id` 和要改的字段。传 `password` 或 `generate_length` 换密并保留历史，可用 `if_revision` 防止覆盖新版本 |
-| `manage_vault_directories` | 查看目录、新建分组、改名和删除分类或分组 |
-| `manage_vault_entry` | 收藏、记录使用、移入回收站、恢复和永久删除 |
-| `manage_vault_attachments` | 列出、下载、添加和删除附件 |
-| `manage_vault_backup` | 导出和校验恢复整库加密备份 |
-| `inspect_vault` | 查状态、审计或运行安全检查 |
-| `lock_vault` | 锁定本地 MCP 会话 |
+| 查看所有账号 `list_passwords` | 无参数，一次返回全部可读取的在用账号。每条包含 ID、名称、网站、登录账号和分组 |
+| 新增分组 `create_group` | `name`。同名时返回现有分组 ID |
+| 新增密码 `add_password` | 必填 `name`、`password`，可填 `username`、`website`、`url`、`notes`、`group_id` |
+| 查找密码 `find_password` | 用 `query` 搜索名称、网站、登录账号或分组。单条查询传 `item_id`。需要当前密码原文时再传 `include_password: true` |
+| 修改密码 `update_password` | `item_id` 和要修改的字段。更换密码会保留旧密码历史。传 `group_id: null` 可移至未分组 |
+| 删除密码 `delete_password` | `item_id`。条目移至最近删除，可在网页恢复 |
 
-`create_password` 和 `update_password` 已移除 `details.login_methods` 和 `details.tags`。`find_password` 不返回这两个字段，也不按旧标签匹配。历史字段随密文保留，旧记录中的通行密钥标记仍用于安全检查。
-
-本地日常四项启用远端的 `read_vault_data` 和 `save_vault_data`。前者读取解锁材料和账号密文，后者保存账号、分组与分类。收藏、记录使用和永久删除合并在 `manage_vault_entry`，移入回收站和恢复使用 `set_vault_trash_state`。附件、备份和审计各用对应开关。整库恢复需要状态和备份工具，恢复前会检查目标库版本。新增工具默认关闭。
-
-备份文件由本地进程读写 DOUBLOG_VAULT_BACKUP_DIR。备份必须能用当前固定主密码解包。恢复后本地 MCP 自动锁定，重连时使用固定主密码。工具结果中的明文会进入 Agent 上下文。加密数据契约见 [Vault API](../../api.md#10-vault-api零知识密码库)。
+现有模块令牌可继续使用。`add_password` 沿用原开放状态，其余新工具默认关闭。网页负责附件、审计、备份和永久删除。账号密文和分组目录继续使用现有加密格式，服务端处理 MCP 调用时在内存中解密所需数据。要求返回密码时，当前密码原文会进入客户端工具上下文。
 
 ## 1. 功能概述
 
-单用户密码库（`/vault`）。数据库存储密文，解密、搜索和安全分析在浏览器或本地 MCP 进程执行。远端添加工具收到输入后用接收公钥加密入库。
+单用户密码库（`/vault`）。数据库存储密文。浏览器在本机解密和分析，服务端仅在 MCP 处理密码或分组时解密所需数据。
 
 - **加密模型**。后台固定主密码经 Argon2id 派生密钥，再用 AES-GCM 包裹随机库密钥。浏览器核对固定主密码后解包，条目和附件继续使用 AES-256-GCM。浏览器锁定时清除当前会话密钥。
 - 解锁后进入「我的账号」。全部、收藏、最近使用共用虚拟列表。复制成功或打开网址会更新使用时间。搜索覆盖名称、所属网站、网址、登录账号、昵称、邮箱、手机号和用途，可用 Ctrl/Cmd+K 聚焦。
 - 「筛选」可按所属网站、类别和绑定身份筛选，也可进入类别管理。每行显示登录账号和用途，旧条目按已有用户名、邮箱、手机号或绑定身份解析。
 - 每条账号可填写「所属网站」，例如谷歌、微软或自定义平台。选择器会复用库中已有名称。未填写时根据首个有效登录网址在本机识别平台，其他网址显示主机名和非默认端口。手填名称优先，登录网址仍控制「打开」操作。
 - 分组栏支持新建、改名、删除和按组查看。每个账号可选一个分组，旧账号和已删除分组的成员显示为「未分组」。空分组可保留。名称、归属和搜索都在解锁后由浏览器处理。
-- **自定义类别**：可新增、改名或删除。浏览器解锁后将原本机目录迁移到当前库的加密 category_catalog，随后和本机 MCP 共用目录。内置类别固定，旧条目引用的未知类别继续按原标识显示。有账号的类别需先迁移条目。类别目录随加密备份保存。
+- **自定义类别**：可新增、改名或删除。浏览器解锁后将原本机目录迁移到当前库的加密 category_catalog。内置类别固定，旧条目引用的未知类别继续按原标识显示。有账号的类别需先迁移条目。类别目录随加密备份保存。
 - 分类、身份、密钥、自动锁定和剪贴板时限使用全站公共下拉框。
 - 日常列表只在需要检查时显示一条提示，可进入安全检查查看具体账号。
 - 安全检查的说明、健康度卡片和风险列表与工具栏共用左右边界。向下浏览较长的风险列表时，工具栏固定在页面顶部。
@@ -78,7 +47,7 @@
 - **审计日志**：仅记 action + item_id + 时间，永不包含密码/密钥/剪贴板内容。
 - 轮换密码服务的独立入口为 `/pwsvc`，模块契约见 `docs/modules/pwsvc.md`。
 
-**解锁 ≠ 登录**：站点统一登录走会话 Cookie（`/api/auth/login`，登录一次全站生效）；vault 主密码解锁是**零知识加密的解密步骤**（派生 KEK 解包 VEK），不是登录，不签发任何凭据。UI 文案一律"解锁密码库/主密码"，不使用"登录"。
+**解锁 ≠ 登录**：站点统一登录走会话 Cookie（`/api/auth/login`，登录一次全站生效）；vault 主密码解锁是**解开库密钥的步骤**（派生 KEK 解包 VEK），不是登录，不签发任何凭据。UI 文案一律"解锁密码库/主密码"，不使用"登录"。
 
 ## 2. 数据模型（`backend/app/vault/models.py`，四表）
 
@@ -150,7 +119,7 @@
 
 ## 4. 后端要点
 
-- **密码库边界**（AGENTS.md 第 13 条）：浏览器 HTTP 接口存取密文和包裹密钥。远端 `add_password` 接收要新增的条目后使用接收公钥加密。搜索、强度、泄露和到期判定在客户端解密后进行。
+- **密码库边界**（AGENTS.md 第 13 条）：浏览器 HTTP 接口存取密文和包裹密钥。MCP 与网页共用账号及分组密文，兼容旧版公钥加密的条目。强度、泄露和到期判定在浏览器解密后进行。
 - **`_valid_box()` 结构校验**：只接受 `{n: str(16-64 字符 base64), ct: str(8-200000 字符)}` 形态；附件走同结构但 ct 无 200000 上限（大密文先给 413 而非 400）。任何非该结构的 payload 直接 400——这是"契约层面不接受明文"的落地（测试 `test_item_rejects_plaintext_shape`）。
 - **软删/恢复/purge 级联**：DELETE=软删（deleted_at）；restore 置空；purge 物理删除条目并 `DELETE ... WHERE item_id=` 清附件（响应带 `attachments_purged:true`）。回收站条目的附件列表/上传返回 400，单取仍 200（恢复语义）。
 - DB 访问统一经 `run_db`（scoped session）；审计 `_audit(action, item_id)` 只落行为行。**条目列表/导出均用列投影取元组**（免 ORM 实例化）。列表将 blob 原文直接放入响应，免逐条解析密文 JSON 再整包序列化；信封、逗号与条目片段一次 `join` 后编码，省去先合并条目再包裹信封的完整字符串拷贝。字段顺序、`_blob_json` 回退和 `_jts` 时间语义保持不变。导出仍解析 blob 为对象后走统一响应；单条端点仍走 `Model.query` + `to_dict`。这些装配变化不改变密文格式或加密参数，实际吞吐收益需以对应源码的性能结果为准。

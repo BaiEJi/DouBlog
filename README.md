@@ -54,9 +54,9 @@ DouBlog 是一个单用户个人系统，**`/` 为统一入口（工作台，模
 - **资产库**（知识库模块 tab，`/assets`，2026-10-17 自独立模块并入 blog）：**Prompt 与 Skill 双类型**（`{{变量}}` 声明 + 详情抽屉变量填充台 + 填充值本地记忆）；**版本管理**（内容变更即快照、行级 diff、一键恢复）；分类/标签/收藏/归档/回收站；批量操作；使用统计（copy/fill/export 计数、30 天趋势、最常用 TOP5）；导入导出（upsert/create + dry_run 预检，分类按名自动建）；**Skill 包上传**（单文件或 zip：规格校验、描述自动提取、可展开文件树 + 宽幅弹窗查看、原包下载）
 - **统一导航（仅桌面）**：业务模块共用多级侧栏（默认 220px，可拖动/快捷键调整 180–420px，可折叠为图标窄轨，偏好自动记忆），内容画布尺寸统一；文章编辑与预览左右分栏
 - 文章支持**最多 3 层**父子结构（`MAX_LEVEL = 2`，即 level 0/1/2），侧边栏树形展示、拖拽排序
-- **统一登录**：`/login` 登录一次全站生效（HttpOnly 会话 Cookie，30 天）——所有模块免二次登录；密码库的"主密码解锁"是零知识加密的解密步骤而非登录；Basic Auth 保留为 API/脚本/测试通道
+- **统一登录**：`/login` 登录一次全站生效（HttpOnly 会话 Cookie，30 天）——所有模块免二次登录；密码库的"主密码解锁"是解开库密钥的步骤而非登录；Basic Auth 保留为 API/脚本/测试通道
 
-密码库可以通过本地 stdio MCP 进行完整的账号管理。Agent 明文读取与密码库解锁在调用方设备完成，令牌在 DouBlog 配置中心签发。[密码库接入说明](docs/modules/vault.md#mcp-接入)
+密码库提供 Streamable HTTP MCP，可查看所有账号、新增分组、新增密码、查找密码、修改密码和删除密码。令牌在 DouBlog 配置中心签发。[密码库接入说明](docs/modules/vault.md#mcp-接入)
 
 密码库仅使用后端固定主密码。后端初始化使用 `cryptography>=44.0.0` 的 Argon2id。[Argon2id 依赖文档](https://cryptography.io/en/latest/hazmat/primitives/key-derivation-functions/#argon2id)
 
@@ -251,8 +251,8 @@ MCP 支持从网络访问。直连可使用 `http://服务器IP:60100/mcp/todo`�
 | `GET/POST/PUT/DELETE` | `/api/diary/journals[...]` | 日记本管理（预置 日常/工作/感悟，存量随记自动归入日常） |
 | `GET` | `/api/diary/dates?year=&month=` | 日历视图（每天篇数+心情） |
 | `GET` | `/api/diary/stats` | 写作统计（连续天数/总篇数/总字数） |
-| `GET/POST/PUT/DELETE` | `/api/vault/*` | 零知识密码库（账号材料/条目密文 CRUD/回收站/审计/备份），见 api.md |
-| `GET/POST` | `/api/vault/items/<id>/attachments` | **安全附件**（零知识密文，明文 ≤5MB 双端校验；软删保留/purge 级联；`GET/DELETE /attachments/<aid>` 单取/删除） |
+| `GET/POST/PUT/DELETE` | `/api/vault/*` | 加密密码库（账号材料/条目密文 CRUD/回收站/审计/备份），见 api.md |
+| `GET/POST` | `/api/vault/items/<id>/attachments` | **安全附件**（客户端加密，明文 ≤5MB 双端校验；软删保留/purge 级联；`GET/DELETE /attachments/<aid>` 单取/删除） |
 | `GET/POST/PUT/DELETE` | `/api/pwsvc/*` | 密码服务：项目/类型/用户管理与当前密码（Basic Auth），见 api.md |
 | `POST` | `/api/pwsvc/validate` | **轮换密码校验**（`X-Api-Key` 认证，供第三方服务；30s 上一窗口宽限；限流超额 429） |
 | `GET` | `/api/pwsvc/projects/<id>/logs` | 校验日志分页 + 失败统计（近 1h/24h、失败 TOP5） |
