@@ -293,6 +293,10 @@ api.js 走 apiFetch（admin 接口走统一登录会话）；网关调用（sk-�
 - 表单：URL 一键抓取元信息自动填充（GET /meta，不落库）；标签自由输入逗号分隔 + 已有标签点选；快照正文经 shared/md.js 渲染（prose-content）
 - kit/charts 跨模块引自 `src/todo/`
 
+### Pulse 服务器探活（pulse/）
+
+工作台进入 /pulse，公共侧栏提供监控总览、服务器和掉线事件。服务器与端点可直达详情页，事件筛选随 URL 保存。表单复用公共模态和 Select，组件统一通过 pulse/api.js 请求数据并使用共享 QueryClient。状态每 5 秒刷新，图表只在端点详情有历史时加载。详见[模块文档](docs/modules/pulse.md)。
+
 ## 6. 样式与主题
 
 - Tailwind CSS 4（`@tailwindcss/vite` 插件），类名写在 JSX，无独立组件库

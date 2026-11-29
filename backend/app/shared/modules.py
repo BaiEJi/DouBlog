@@ -32,6 +32,7 @@ MODULE_BY_PREFIX = (
     ('/api/clash', 'clash'),
     ('/api/devtoolbox', 'devtoolbox'),
     ('/api/mindmap', 'mindmap'),
+    ('/api/pulse', 'pulse'),
     ('/api/bookmarks', 'blog'),
     ('/api/auth', 'shared'),
     ('/api/workspaces', 'blog'),
@@ -43,12 +44,12 @@ MODULE_BY_PREFIX = (
 
 ALL_MODULES = ('blog', 'vault', 'pwsvc', 'sdklogs', 'subs', 'apihub', 'system', 'todo',
                'gamemap', 'practice', 'steamidler', 'confcenter', 'clash',
-               'devtoolbox', 'mindmap', 'shared', 'main')
+               'devtoolbox', 'mindmap', 'pulse', 'shared', 'main')
 
 #: 有数据库表的模块（init_db 逐个调用其 ensure_migrations 钩子；
 #: diary 并入 blog 后其迁移由 blog 的 ensure_migrations 链式调用）
 MODULES_WITH_DB = ('blog', 'vault', 'pwsvc', 'sdklogs', 'subs', 'apihub',
-                   'system', 'todo', 'gamemap', 'practice', 'steamidler', 'confcenter', 'mindmap')
+                   'system', 'todo', 'gamemap', 'practice', 'steamidler', 'confcenter', 'mindmap', 'pulse')
 
 SYS_PREFIX = 'doublog'
 

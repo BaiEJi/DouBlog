@@ -34,6 +34,11 @@ export const MODULES = {
     items: CONF_CENTER_TABS.map(tab => ({ ...tab, to: tab.key === 'entries' ? '/confcenter' : `/confcenter?view=${tab.key}` })) },
   clash: { title: 'Clash 代理', subtitle: '内核 · 订阅 · Tun · Mixin', accent: 'sky' },
   devtoolbox: { title: '开发者工具箱', subtitle: 'JSON · Diff · 编码 · 哈希 · 正则', accent: 'lime' },
+  pulse: { title: 'Pulse 服务器探活', accent: 'cyan', items: [
+    { key: 'overview', label: '监控总览', to: '/pulse' },
+    { key: 'servers', label: '服务器', to: '/pulse/servers' },
+    { key: 'incidents', label: '掉线事件', to: '/pulse/incidents' },
+  ] },
 }
 export const moduleKeys = Object.keys(MODULES)
 export const MODULE_ALIASES = { post: 'blog', create: 'blog', assets: 'blog', diary: 'blog', bookmarks: 'blog' }

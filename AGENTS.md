@@ -29,7 +29,7 @@
 | `backend.md` | 后端架构（模型/树设计/双数据库/中间件/测试） | 后端结构或行为变更 |
 | `frontend.md` | 前端架构（API 层/渲染管线/页面/构建） | 前端结构或渲染行为变更 |
 | `docs/fastapi-migration.md` | FastAPI 迁移规范：骨架契约/移植对照/表名映射/验收门槛 | 改骨架契约、模块包对外契约（router/start_background/ensure_migrations）、表名时 |
-| `docs/modules/<模块>.md` | **每模块权威文档**（功能/模型/API 契约/要点/前端/测试/边界，2026-10 按代码生成）：blog vault pwsvc sdklogs subs apihub system todo gamemap mindmap practice steamidler confcenter clash devtoolbox（assets / diary / bookmarks 已于 2026-10-17 并入 blog，分别见其「资产库子域」「日记子域」「书签子域」节） | 模块行为变更时；根文档只保留全局架构，模块细节改这里 |
+| `docs/modules/<模块>.md` | **每模块权威文档**（功能/模型/API 契约/要点/前端/测试/边界，2026-10 按代码生成）：blog vault pwsvc sdklogs subs apihub system todo gamemap mindmap practice steamidler confcenter clash devtoolbox pulse（assets / diary / bookmarks 已于 2026-10-17 并入 blog，分别见其「资产库子域」「日记子域」「书签子域」节） | 模块行为变更时；根文档只保留全局架构，模块细节改这里 |
 | `docs/ui-baseline.md` | UI 一致性基线（字体/卡片/按钮/输入档位 + 暗色硬性检查） | 前端页面改动时对齐档位 |
 | `backend-prompt.md` | ⚠️ 历史存档（开发期 AI 提示词，**不更新**） | 永不（已标注历史） |
 | `frontend/README.md` | 前端子目录入口，指向根文档 | 仅当命令变化 |
@@ -38,6 +38,8 @@
 ---
 
 ## 关键事实（改代码前必须知道）
+
+- Pulse 使用现有数据库和进程。aiohttp、asyncpg 和 aiomysql 用于 HTTP、PostgreSQL 和 MySQL 探测。Redis PING 使用项目已有的 redis 客户端。
 
 1. **端口**：后端 `60100`、前端 `60101`
 2. **凭据与登录**：凭据存 **system_accounts 表**（PBKDF2-SHA256 哈希，system 模块播种/管理，`config.py` 的 auth_username/auth_password 仅用于空库首次播种，认证存储失败返回503）；管理页 `/config` 登录账号卡可改用户名/密码（PUT /api/admin/account，验旧密码）。**统一登录**：前端 `/login` 登录一次 → HttpOnly 会话 Cookie（30 天，HMAC secret_key 在 config.py）全站生效；`require_basic` 依赖=Cookie 优先、Basic 兼容（API/测试通道）；前端 bundle **不持有任何凭据**（`shared/client.js` 仅 credentials:include + 401 跳 /login）；免认证例外：图片 GET / sdklogs 摄入 / diary 分享 / apihub gw(sk-)；vault 主密码解锁是加密步骤不是登录

@@ -73,6 +73,7 @@ backend/
 │   ├── clash/                 # Clash 代理管理：clashctl 全能力 Web 迁移（service 复用 bash 函数 + routes；无表）
 │   ├── devtoolbox/            # 开发者工具箱：纯计算端点（哈希/字符集互转/JSON⇄YAML/二维码；无表无后台）
 │   ├── mindmap/               # 思维导图：完整JSON/SQL乐观锁/持久幂等/历史与审计（mindmap_*三表）
+│   ├── pulse/                 # 定时与手动探活、事件、统计和日志发件箱
 │   └── system/                # 系统管理：routes（数据库后端切换 /api/admin/*）
 └── tests/                     # 与能力包镜像：shared/ blog/（含 assets·diary·bookmarks 子域）vault/ pwsvc/ sdklogs/ subs/ system/ confcenter/ clash/ devtoolbox/ todo/ gamemap/ practice/ steamidler/ + test_apihub_*.py
 ```
@@ -80,6 +81,10 @@ backend/
 **模块包对外契约**（main.py 动态注册表按此发现模块）：`app/<mod>/__init__.py` 导出 `router`（APIRouter）、可选 `start_background(app)`（后台线程，`app.state.testing` 时空转）、可选 `ensure_migrations(engine)`（列级幂等迁移，init_db 在存量表改名后调用），以及可选 `drain_background/stop_background`。只有停止钩子的惰性资源模块也登记到app的活动资源集，参与停机与切库清理；活动登记不是后台线程计数。模块运行态挂 `app.state.<mod>`（禁止模块级单例——测试每例新建 app）。
 
 **请求执行模型**：DB 端点一律 `async def` + `return await run_db(_impl)`——同步 SQLAlchemy 逻辑提交到共享 SDK 线程池 `doublog-db` 执行。任务结束（含异常）先在同一工作线程检查所属 registry 是否已有 scoped session；已有时保持 `try rollback() / finally remove()`，没有时不创建空会话。纯缓存命中或仅使用 `engine.connect()` 的任务可省去 ORM 会话构造；后者的连接仍由调用函数自己的上下文关闭。清理必须在工作线程内做，等待方清理清不到工作线程的 session。
+
+### Pulse 服务器探活
+
+Pulse 的 HTTP 请求和后台持久化使用独立 SDK 池，数据库会话仍由 DouBlog 的运行时分配。同一应用里的调度器和手动探测共用端点并发上限与写入协调。网络探测在事务之外执行，配置版本和探测时间用于过滤过期结果。八张 pulse_* 表存储服务器、端点、检查、原始记录、小时聚合、事件、通知发件箱和幂等结果。详见[模块文档](docs/modules/pulse.md)。
 
 ## 3. 数据库设计
 

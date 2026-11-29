@@ -37,6 +37,7 @@ const ConfCenterPage = lazy(() => import('@/confcenter/ConfCenterPage'))
 const TodoPage = lazy(() => import('@/todo/TodoPage'))
 const GamemapShell = lazy(() => import('@/gamemap/GamemapShell'))
 const MindmapPage = lazy(() => import('@/mindmap/MindmapPage'))
+const PulsePage = lazy(() => import('@/pulse/PulsePage'))
 const PracticePage = lazy(() => import('@/practice/PracticePage'))
 const SteamIdlerPage = lazy(() => import('@/steamidler/SteamIdlerPage'))
 const ClashPage = lazy(() => import('@/clash/ClashPage'))
@@ -231,6 +232,7 @@ export default function App() {
             <Route path="/todo/*" element={<TodoPage dark={dark} setDark={toggleDark} />} />
             <Route path="/gamemap/*" element={<GamemapShell dark={dark} setDark={toggleDark} />} />
             <Route path="/mindmap/*" element={<MindmapPage dark={dark} />} />
+            <Route path="/pulse/*" element={<PulsePage />} />
             <Route path="/practice" element={<PracticePage dark={dark} setDark={toggleDark} />} />
             <Route path="/steamidler" element={<SteamIdlerPage dark={dark} setDark={toggleDark} />} />
             <Route path="/clash" element={<ClashPage dark={dark} setDark={toggleDark} />} />

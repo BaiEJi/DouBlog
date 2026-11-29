@@ -114,6 +114,7 @@ ensure_migrations(engine)  # 可选：列/索引幂等迁移钩子（init_db 在
 | sdklogs | `sdk_logs` | `sdklogs_logs` |
 | sdklogs | `sdk_alerts` | `sdklogs_alerts` |
 | vault/pwsvc/subs/apihub | 全部 | 不变（已合规） |
+| pulse | 独立版 Pulse | DouBlog 使用独立的 `pulse_*` 表，通过共享数据库初始化建立 |
 
 - 模型 `__tablename__` 改新名；**所有裸 SQL 字符串**（`text(...)`、迁移函数、统计 SQL）同步改新名
 - 存量库 RENAME 由骨架 `init_db` 统一做；列/索引迁移放模块 `ensure_migrations(engine)`（表名用新名），保持既有数据

@@ -204,6 +204,18 @@ const CARDS = [
       </svg>
     ),
   },
+  {
+    key: 'pulse',
+    to: '/pulse',
+    title: 'Pulse 服务器探活',
+    desc: '端口探活 · 延迟与可用率 · 掉线事件',
+    box: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400',
+    icon: (
+      <svg className="w-5 h-5" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <path d="M2 10h3l2.3-5 3.5 10 2.4-5H18" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
 ]
 
 export const SYSTEMS = CARDS.filter(card => MODULES[card.key]).map(card => ({ ...card, to: '/' + card.key, title: MODULES[card.key].title }))

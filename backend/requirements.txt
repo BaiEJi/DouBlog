@@ -19,3 +19,7 @@ markdownify==1.2.3        # MIT；书签/题面 HTML→Markdown（保留代码�
 beautifulsoup4==4.15.0    # MIT；书签正文候选选择与HTML结构解析
 soupsieve==2.10          # MIT；BeautifulSoup选择器依赖，固定语料验收版本
 lizysdk @ git+https://github.com/BaiEJi/LizySDK.git   # 日志/异常/并发池体系（本地开发可 pip install -e ../basekit）
+
+aiohttp==3.14.5          # Pulse 异步 HTTP 探活
+aiomysql==0.3.2          # Pulse MySQL 探活
+asyncpg==0.32.0          # Pulse PostgreSQL 探活客户端

@@ -39,7 +39,7 @@ from lizysdk.errors import AppError  # noqa: E402
 #: diary / bookmarks 已并入 blog 子域（app/blog/diary、app/blog/bookmarks）
 MODULES = ('blog', 'vault', 'pwsvc', 'sdklogs', 'subs', 'apihub', 'system',
            'todo', 'gamemap', 'practice', 'steamidler', 'confcenter', 'clash',
-           'devtoolbox', 'mindmap')
+           'devtoolbox', 'mindmap', 'pulse')
 
 setup_logging_for_app()
 logger = logging.getLogger('doublog.main')

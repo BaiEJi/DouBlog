@@ -58,6 +58,7 @@
 - [23. 错误码与数据模型](#23-错误码与数据模型)
 - [24. 开发者工具箱 API](#24-开发者工具箱devtoolboxapidevtoolbox)
 - [25. 思维导图 API](#25-思维导图-apimindmap)
+- [26. Pulse 服务器探活](#26-pulse-服务器探活)
 
 ---
 
@@ -1730,3 +1731,37 @@ Content-Type: application/json
 document 的紧凑UTF-8 JSON上限保持10MiB；导出envelope另给≤16KiB元数据预算（合计≤10MiB+16KiB）；HTTP包装另给≤16KiB（原始请求体≤10MiB+32KiB）。信封/请求附加字段各按紧凑JSON的载荷差额受限，不允许用外层额度扩大document。错误分别指出document、导入信封元数据、请求封装元数据或HTTP请求体；满10MiB合法正文仍可完整导出、重新导入。正式节点≤10000、概要独立≤1000、深度≤128（根算1）、批次≤500，名称1–200字符。树节点UID及已提供的概要UID须为1–128字符的非空字符串，且全图互不重复；旧概要可省略UID。概要range缺省或null表示单节点概要，其他值必须为两个非布尔整数的数组，满足0≤start≤end<所属节点children.length。节点text可为空；JSON必须保存root/layout/theme，插件样式/链接/备注/标签/图片/概要/关联线与可选view完整保留。
 
 本版采用基础文本格式，禁止 richText HTML、原型键、危险 URL、SVG 节点图片与 SVG title 注入；theme背景和imgMap映射一并校验。只读模式、自动保存、未保存草稿和多格式转换归前端业务层；服务端 API 的正式备份格式为上述标准 JSON。
+
+
+## 26. Pulse 服务器探活
+
+所有路径以 /api/pulse 开头，使用 DouBlog 会话或 Basic 认证，响应采用标准信封。列表返回分页对象时包含 items、total、page 和 page_size。
+
+| 方法与路径 | 用途与参数 |
+|---|---|
+| GET /health/live | 模块存活 |
+| GET /health/ready | 共享数据库、调度器和保留任务状态，未就绪返回 503 |
+| GET /servers | 搜索参数 q，分页参数 page 与 page_size，返回每台服务器的各状态端点数 |
+| POST /servers | 新增服务器，成功返回 201 |
+| GET /servers/{server_id} | 服务器详情与端点计数 |
+| PUT /servers/{server_id} | 整体更新服务器配置 |
+| DELETE /servers/{server_id} | 删除服务器和它的端点、历史、统计与事件 |
+| POST /servers/{server_id}/endpoints | 新增端点及验活检查，成功返回 201 |
+| GET /endpoints | 按 server_id、status、q 筛选，状态可为 up、down、pending 或 paused |
+| GET /endpoints/{endpoint_id} | 端点详情、检查配置和最新结果 |
+| PUT /endpoints/{endpoint_id} | 整体保存端点和检查列表，带 id 的检查更新，未传的旧检查删除 |
+| DELETE /endpoints/{endpoint_id} | 删除端点和它的历史、统计与事件 |
+| POST /endpoints/{endpoint_id}/probe | 立即探测，返回本轮结果与更新后的端点 |
+| GET /endpoints/{endpoint_id}/history | 支持 hours（1–168，默认 24）、points（50–2000，默认 400）。密集记录按时间分桶，n 为桶内次数 |
+| GET /endpoints/{endpoint_id}/stats | 返回 h24、d7、d30、近 90 天 daily 与当前掉线事件 ID，空窗口的可用率和均值为 null |
+| GET /incidents | 状态支持 active、resolved、all，可按 server_id、endpoint_id 筛选和分页 |
+
+服务器配置需要 name 和 host，可选 description 和 enabled。端点配置需要 name、checks，可选 port、enabled、interval_seconds、failure_threshold 和 success_threshold。每种检查的 config 见[模块文档](docs/modules/pulse.md#配置与探测)。
+
+两个创建接口可使用 Idempotency-Key。相同键和原始请求内容重试时返回首次响应并附带 Idempotency-Replayed: true。相同键请求内容不符返回 422。找不到记录返回 404，重名、探测忙或已暂停返回 409，字段校验失败返回 422。未登录返回 401。
+
+存活检测成功响应
+
+```json
+{"success":true,"code":200,"message":"操作成功","data":{"status":"ok"}}
+```
