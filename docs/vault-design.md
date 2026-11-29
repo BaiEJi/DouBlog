@@ -2,6 +2,8 @@
 
 > ⚠️ **历史设计稿**（成稿于 Flask 时代，先于附件/告警等功能）。实现与现行行为的权威文档是 `docs/modules/vault.md`；本文保留算法规范与威胁模型的参考价值，结构/路径/API 清单以模块文档为准。（2026-10-10 标注）
 
+当前密码库使用后台固定主密码初始化和解锁。下文描述的是旧版设计，现行锁屏、备份和 API 见模块文档。
+
 
 > 个人密码管理器（DouBlog 模块，与日记同级的独立模块，跟随设置中的数据库连接）。
 > 安全优先级：Security > Correctness > UX > Features。
@@ -10,6 +12,10 @@
 ---
 
 2026-11 的账号本以 `docs/modules/vault.md` 为现行界面规范。解锁后进入我的账号，绑定身份可筛选，最近删除可撤销，CSV 可追加，含附件的备份为 v2。轮换密码服务由 `/pwsvc` 独立提供。
+
+本地 stdio MCP 同样是密码库客户端。它在运行 Agent 的设备派生密钥和解密，远端 /mcp/vault 传输包裹材料、密文和操作元数据。启用本地敏感值读取后，Agent 可得到所选账号的明文值，Agent 进程及其工具上下文属于此模式的信任范围。[接入和工具](modules/vault.md#mcp-接入)
+
+当前版本提供独立的远端 `add_password` 写入工具。服务在这条调用中接收明文，并用接收公钥加密入库。接收私钥由 VEK 加密，解密继续由客户端完成。
 
 ## 1. 初版产品信息架构
 
@@ -98,11 +104,13 @@ Credential {
   urls[{label,value}], app_name, username, account_id,
   password{value}, password_history[{value,createdAt,replacedAt,reason}],
   identities[{type:email|phone, value, role:primary|recovery}],
-  login_methods[], secrets[{kind:2fa_secret|backup_code|pin|api_key|recovery_key|security_question, question?, value}],
-  custom_fields[{key,value,secret}], notes, tags[]
+  secrets[{kind:2fa_secret|backup_code|pin|api_key|recovery_key|security_question, question?, value}],
+  custom_fields[{key,value,secret}], notes
 }
 Identity（派生视图）= 解密后按 identities[].value 分组 → 关联条目列表与计数
 ```
+
+旧条目中的 `login_methods[]` 和 `tags[]` 随加密数据保留，网页与本地 MCP 的账号界面已移除这两个字段。
 
 ## 6. Vault 加密方案
 

@@ -671,10 +671,12 @@ POST /api/admin/logging/test       发一条 WARNING（sys_name=doublog.system�
 > 服务端只存密文：`blob = {n, ct}`（AES-256-GCM，base64）与包裹后的 VEK 材料；**不存在任何明文敏感字段参数**；无服务端搜索（客户端解密后搜）。单账号（首行）。
 
 ```
-GET    /api/vault/account                KDF 参数、双通道包裹的 VEK、可选 group_catalog 密文、can_reinitialize_empty（404=未初始化）
+GET    /api/vault/account                KDF 参数、固定主密码包裹的 VEK、可选目录密文（404=未初始化）
+PUT    /api/vault/account/intake-key     {expected_key, intake_key:{public_key, wrapped_private_key:{n,ct}}}。首次解锁登记接收密钥材料，重复调用返回现有材料
+PUT    /api/vault/account/categories     {blob:{n,ct}, expected_key, expected_nonce}。自定义类别目录密文，首次写入的旧版本传 null
 PUT    /api/vault/account/groups         {blob:{n,ct}|null, expected_key:kdf_salt, expected_nonce:旧目录n|null}。返回 {group_catalog:密文|null}，首次目录的旧版本传 null，版本过期 409
-POST   /api/vault/account                新材料首次初始化 201。已初始化的空库可另带 replace_empty:{kdf_salt,recovery_salt}（原材料的两项盐）重新设置，成功 200。库内已有数据或原材料已变返回 409
-PUT    /api/vault/account/keys           主密码修改、恢复密钥重设或轮换（expected_key 和 expected_recovery 可校验旧盐，冲突返回 409）
+POST   /api/vault/account/default        使用后台固定主密码新建，201。已有材料或数据时 409
+POST   /api/vault/account/unlock         {password}，核对固定主密码后返回包裹材料。密码不匹配 400
 GET    /api/vault/items?trash=0|1        条目列表（密文+非敏感元数据：favorite/last_used_at/password_updated_at/deleted_at）
 POST   /api/vault/items                  创建 {blob, expected_key?, favorite?, password_updated_at?}。expected_key 为当前 kdf_salt，空库重新设置后必传。分组赋值可另带 expected_group_nonce，版本过期返回 409
 PUT    /api/vault/items/<id>             更新整包密文或仅提交 {favorite:bool}。可带 expected_item_nonce 校验原条目版本，expected_key 和 expected_group_nonce 校验库及分组目录，变动返回 409
@@ -689,10 +691,14 @@ GET    /api/vault/attachments/<aid>      下载密文附件
 DELETE /api/vault/attachments/<aid>      删除附件（purge 级联清理）
 POST   /api/vault/items/append           {expected_key,expected_items:[[id,nonce]],items:[{n,ct}]} → 201 {imported_items}，预览变化 409
 GET    /api/vault/export                 v2 一致快照（包裹材料、所有条目含最近删除、加密附件及所属条目 ID）
-POST   /api/vault/import                 事务恢复 v1/v2 → {imported_items,imported_attachments}，格式错误 400，目标 expected_key 冲突 409。兼容 doublog-vault-backdown
+POST   /api/vault/import                 事务恢复使用当前固定主密码封装的 v1/v2 → {imported_items,imported_attachments}，格式错误 400，目标 expected_key 冲突 409。兼容 doublog-vault-backdown
 ```
 
 ---
+
+Vault 的 MCP 客户端沿用配置中心模块令牌。得到账户包装材料后在本机解锁。编辑用旧 nonce、库版本及涉及的目录版本防止覆盖。还原整个库用加密快照的哈希比较目标版本。完整工具和本地 stdio 配置见[密码库 MCP](docs/modules/vault.md#mcp-接入)。
+
+账号工具的公开字段已移除 `login_methods` 和 `tags`。远端 `add_password` 创建简化条目，密文同步和备份仍可读写包含这两个历史字段的条目。
 
 ## 11. Pwsvc API（密码服务：轮换密码，非零知识）
 
@@ -1164,7 +1170,7 @@ POST /api/steamidler/accounts/{steamid}/idle {appids:[]} | /stop | /shared_secre
 | `gamemap` | `search_games`、`list_chapters`、`get_chapter_brief` | 查游戏、按剧情顺序查章节并组合读取事件与人物 |
 | `practice` | `search_problems`、`read_problem` | 查题库和到期复习题，读取题面、题解和代码 |
 | `steamidler` | `list_idle_profiles` | 查看已保存的游戏选择、自动恢复和累计挂机时长 |
-| `vault` | `get_vault_status`、`list_vault_audit` | 查看条目计数和审计动作 |
+| `vault` | `get_vault_status`、`list_vault_audit`、`list_vault_entries`、`read_vault_data` | 查看状态、审计和条目元数据，合并读取包裹材料和账号密文 |
 | `pwsvc` | `list_password_projects`、`get_project_health` | 查看项目与策略计数、聚合密码校验结果 |
 | `apihub` | `list_api_catalog`、`get_gateway_health` | 查看登记接口及现有探活和调用统计 |
 | `system` | `get_runtime_status`、`get_portal_layout` | 查看执行池、数据库运行统计和门户布局 |
@@ -1185,7 +1191,7 @@ POST /api/steamidler/accounts/{steamid}/idle {appids:[]} | /stop | /shared_secre
 | `practice` | `create_problem`、`update_problem`、`record_review` | 录题、修改题面和笔记、登记复习结果 |
 | `confcenter` | `create_namespace`、`save_config_entry`、`delete_config_entry` | 建空间，按需新增、覆盖或删除单个配置项 |
 | `system` | `save_portal_layout` | 按版本保存门户分组和卡片顺序 |
-| `vault` | `set_vault_favorite`、`set_vault_trash_state` | 设置收藏、移入回收站或恢复；用 `list_vault_entries` 获取条目 ID |
+| `vault` | `add_password`、`save_vault_data`、`set_vault_trash_state`、`manage_vault_entry`、`manage_vault_attachments`、`manage_vault_backup` | 直接添加密码、保存账号和目录密文、收藏、回收与恢复、记录使用和永久删除、附件及备份管理 |
 | `sdklogs` | `acknowledge_alerts` | 按 ID 批量确认告警 |
 | `pwsvc` | `update_project_profile`、`set_project_user_status` | 修改项目资料、启停现有用户；用 `list_project_users` 获取用户 ID |
 | `apihub` | `set_api_enabled` | 启停已登记 API 并刷新网关目录 |

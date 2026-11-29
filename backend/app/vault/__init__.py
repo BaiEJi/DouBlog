@@ -18,7 +18,9 @@ def ensure_migrations(engine):
         'ON vault_audit_logs (created_at)',
     )
     with engine.begin() as conn:
-        if 'group_catalog' not in {col['name'] for col in inspect(conn).get_columns('vault_accounts')}:
-            conn.execute(text('ALTER TABLE vault_accounts ADD COLUMN group_catalog TEXT'))
+        columns = {col['name'] for col in inspect(conn).get_columns('vault_accounts')}
+        for name in ('group_catalog', 'category_catalog', 'intake_key'):
+            if name not in columns:
+                conn.execute(text(f'ALTER TABLE vault_accounts ADD COLUMN {name} TEXT'))
         for stmt in stmts:
             conn.execute(text(stmt))

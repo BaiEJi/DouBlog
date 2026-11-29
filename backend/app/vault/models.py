@@ -14,7 +14,8 @@ from app.shared.timestamps import _iso
 class VaultAccount(Base):
     """Vault 账号（单行）：仅存零知识加密材料——KDF 参数/盐 + 被包裹的 VEK。
 
-    服务端永远不接触：主密码、Recovery Key、VEK 明文、任何条目明文。
+    自定义初始化由客户端生成材料，后端默认初始化会在服务端包裹新库密钥。
+    添加密码工具用接收公钥将输入加密。
     """
     __tablename__ = 'vault_accounts'
 
@@ -22,10 +23,12 @@ class VaultAccount(Base):
     kdf_algo: Mapped[str] = mapped_column(String(20), nullable=False, default='argon2id', comment='KDF 算法')
     kdf_params: Mapped[str] = mapped_column(Text, nullable=False, comment='KDF 参数 JSON {t,m,p}')
     kdf_salt: Mapped[str] = mapped_column(String(64), nullable=False, comment='主密码盐 base64')
-    recovery_salt: Mapped[str] = mapped_column(String(64), nullable=False, comment='Recovery Key 盐 base64')
+    recovery_salt: Mapped[str] = mapped_column(String(64), nullable=False, default='', comment='保留的旧版列')
     wrapped_vault_key: Mapped[str] = mapped_column(Text, nullable=False, comment='KEK₁(主密码) 包裹的 VEK {n,ct}')
-    recovery_wrapped_vault_key: Mapped[str] = mapped_column(Text, nullable=False, comment='KEK₂(恢复密钥) 包裹的 VEK {n,ct}')
+    recovery_wrapped_vault_key: Mapped[str] = mapped_column(Text, nullable=False, default='{}', comment='保留的旧版列')
     group_catalog: Mapped[str | None] = mapped_column(Text, nullable=True, comment='VEK 加密的账号分组目录')
+    category_catalog: Mapped[str | None] = mapped_column(Text, nullable=True, comment='VEK 加密的自定义类别目录')
+    intake_key: Mapped[str | None] = mapped_column(Text, nullable=True, comment='接收公钥和 VEK 加密的接收私钥')
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -36,13 +39,15 @@ class VaultAccount(Base):
             'kdf_algo': self.kdf_algo,
             'kdf_params': json.loads(self.kdf_params or '{}'),
             'kdf_salt': self.kdf_salt,
-            'recovery_salt': self.recovery_salt,
             'wrapped_vault_key': json.loads(self.wrapped_vault_key or '{}'),
-            'recovery_wrapped_vault_key': json.loads(self.recovery_wrapped_vault_key or '{}'),
             'created_at': _iso(self.created_at),
         }
         if self.group_catalog is not None:
             data['group_catalog'] = orjson.loads(self.group_catalog)
+        if self.category_catalog is not None:
+            data['category_catalog'] = orjson.loads(self.category_catalog)
+        if self.intake_key is not None:
+            data['intake_key'] = orjson.loads(self.intake_key)
         return data
 
 

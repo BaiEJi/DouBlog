@@ -6,7 +6,7 @@ import { useMemo, useEffect, useState, useRef, useCallback } from 'react'
 import md from '@/shared/md'
 import {
   passwordEntropy, strengthLabel, daysAgo, usageDays, domainOf, expiryInfo,
-  TYPE_LABELS, CATEGORY_LABELS, SECRET_KIND_LABELS, METHOD_LABELS,
+  TYPE_LABELS, CATEGORY_LABELS, SECRET_KIND_LABELS,
 } from './core'
 import { accountSiteName, loginName, websiteUrl } from './accountBook.js'
 import { totpNow, parseOtpauth } from './totp'
@@ -223,11 +223,6 @@ export default function ItemDetail({ item, copier, getVaultKey, vaultSession, on
             {d.category && <span className="px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.07] text-[11px]">{categoryLabel ? categoryLabel(d.category) : (CATEGORY_LABELS[d.category] || d.category)}</span>}
             {d.type && d.type !== 'Website' && <span className="px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.07] text-[11px]">{TYPE_LABELS[d.type] || d.type}</span>}
           </div>
-          <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-            {(d.tags || []).map(t => (
-              <span key={t} className="text-[11px] text-stone-400 dark:text-stone-500 bg-black/[0.04] dark:bg-white/[0.06] px-2 py-0.5 rounded-md">{t}</span>
-            ))}
-          </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -294,7 +289,7 @@ export default function ItemDetail({ item, copier, getVaultKey, vaultSession, on
       <Attachments key={item.id} item={item} getVaultKey={getVaultKey} vaultSession={vaultSession} />
 
       <details className="vault-advanced"><summary>更多信息</summary>
-        {(d.account_id || d.phone || d.email || d.real_name || d.login_methods?.length > 0) && <Section title="账号资料">
+        {(d.account_id || d.phone || d.email || d.real_name) && <Section title="账号资料">
         {d.account_id && (
           <FieldRow label="账号昵称">
             <span className="text-sm text-stone-600 dark:text-stone-300 truncate">{d.account_id}</span>
@@ -319,15 +314,6 @@ export default function ItemDetail({ item, copier, getVaultKey, vaultSession, on
         {d.real_name && (
           <FieldRow label="实名人">
             <span className="text-sm text-stone-600 dark:text-stone-300 truncate">{d.real_name}</span>
-          </FieldRow>
-        )}
-        {(d.login_methods || []).length > 0 && (
-          <FieldRow label="登录方式">
-            <div className="flex gap-1.5 flex-wrap">
-              {d.login_methods.map(m => (
-                <span key={m} className="px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.07] text-[11px] text-stone-500 dark:text-stone-400">{METHOD_LABELS[m] || m}</span>
-              ))}
-            </div>
           </FieldRow>
         )}
         </Section>}

@@ -2,7 +2,7 @@
  * 类别管理弹窗（类别页左栏「管理类别」入口）：
  * - 内置 9 项只读（固定枚举，label 由 core.js 映射）
  * - 自定义类别：添加（≤12 字符、禁重名）/ 行内改名 / 删除（条目数 >0 拒删并提示）
- * - 自定义类别仅存本机 localStorage（零知识：服务端不存 vault 元数据），随备份往返
+ * - 自定义类别随密码库密文目录同步和备份
  * 行布局统一：label 弹性宽 + 计数右对齐定宽 + 操作区定宽右对齐，两类行同高同参。
  */
 import { useEffect, useRef, useState } from 'react'
@@ -36,8 +36,8 @@ function CustomRow({ entry, count, onRename, onDelete }) {
 
   useEffect(() => { if (editing) inputRef.current?.focus() }, [editing])
 
-  const saveRename = () => {
-    const r = onRename(entry.key, text)
+  const saveRename = async () => {
+    const r = await onRename(entry.key, text)
     if (r.ok) { setEditing(false); setErr('') }
     else setErr(r.err)
   }
@@ -66,8 +66,8 @@ function CustomRow({ entry, count, onRename, onDelete }) {
         <span className={countCls}>{count} 个条目</span>
         <span className={actionCls}>
           <button type="button" className={btnSub} onClick={() => { setText(entry.label); setErr(''); setEditing(true) }}>改名</button>
-          <button type="button" className={btnDanger} onClick={() => {
-            const r = onDelete(entry.key, count)
+          <button type="button" className={btnDanger} onClick={async () => {
+            const r = await onDelete(entry.key, count)
             setErr(r.ok ? '' : r.err)
           }}>删除</button>
         </span>
@@ -87,8 +87,8 @@ export default function CategoryManager({ catalog, counts, onAdd, onRename, onDe
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const add = () => {
-    const r = onAdd(newLabel)
+  const add = async () => {
+    const r = await onAdd(newLabel)
     if (r.ok) { setNewLabel(''); setAddErr('') }
     else setAddErr(r.err)
   }

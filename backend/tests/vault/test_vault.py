@@ -9,21 +9,22 @@ Vault（零知识密码库）后端测试：
 import json
 
 BOX = {'n': 'AAAAAAAAAAAAAAAA', 'ct': 'c2VjcmV0LWNpcGhlcnRleHQ='}  # 假密文结构
-ACCOUNT = {
-    'kdf_algo': 'argon2id',
-    'kdf_params': {'t': 2, 'm': 32768, 'p': 1},
-    'kdf_salt': 'c2FsdDEyMzQ1Njc4OTA=' * 2,
-    'recovery_salt': 'cnNhbHQxMjM0NTY3ODkw' * 2,
-    'wrapped_vault_key': BOX,
-    'recovery_wrapped_vault_key': BOX,
-}
+from app.vault.default_setup import DEFAULT_VAULT_MASTER_PASSWORD, create_default_material
+
+_ACCOUNT_RECORD = create_default_material()
+ACCOUNT = {**_ACCOUNT_RECORD, 'kdf_params': json.loads(_ACCOUNT_RECORD['kdf_params']),
+           'wrapped_vault_key': json.loads(_ACCOUNT_RECORD['wrapped_vault_key'])}
 
 
 def _init_account(client, auth_headers):
-    r = client.post('/api/vault/account', json=ACCOUNT, headers=auth_headers)
-    assert r.status_code == 201
-    return r.json()['data']
+    from sqlalchemy.orm import Session
+    from app.vault.models import VaultAccount
 
+    with Session(client.app.state.engine) as session, session.begin():
+        session.add(VaultAccount(**_ACCOUNT_RECORD))
+    response = client.get('/api/vault/account', headers=auth_headers)
+    assert response.status_code == 200
+    return response.json()['data']
 
 def _create_item(client, auth_headers, blob=None):
     r = client.post('/api/vault/items', json={'blob': blob or BOX, 'favorite': False}, headers=auth_headers)
@@ -34,7 +35,7 @@ def _create_item(client, auth_headers, blob=None):
 # ─── 账号 ────────────────────────────────────────────────
 
 def test_account_init_and_get(client, auth_headers):
-    _init_account(client, auth_headers)
+    assert client.post('/api/vault/account/default', headers=auth_headers).status_code == 201
     d = client.get('/api/vault/account', headers=auth_headers).json()['data']
     assert d['kdf_algo'] == 'argon2id'
     assert d['kdf_params'] == {'t': 2, 'm': 32768, 'p': 1}
@@ -45,13 +46,34 @@ def test_account_init_and_get(client, auth_headers):
 
 def test_account_init_twice_rejected(client, auth_headers):
     _init_account(client, auth_headers)
-    r = client.post('/api/vault/account', json=ACCOUNT, headers=auth_headers)
+    r = client.post('/api/vault/account/default', headers=auth_headers)
     assert r.status_code == 409
 
 
 def test_account_requires_auth(client):
     assert client.get('/api/vault/account').status_code == 401
 
+
+def test_vault_uses_only_the_fixed_password(client, auth_headers):
+    path = '/api/vault/account/default'
+    assert client.post(path).status_code == 401
+    assert client.post(path, headers=auth_headers, json={'password': 'custom'}).status_code == 400
+    created = client.post(path, headers=auth_headers)
+    assert created.status_code == 201
+    assert DEFAULT_VAULT_MASTER_PASSWORD not in created.text
+    assert client.post(path, headers=auth_headers).status_code == 409
+
+    unlock = '/api/vault/account/unlock'
+    assert client.post(unlock, headers=auth_headers, json={'password': 'old'}).status_code == 400
+    assert client.post(unlock, headers=auth_headers, json={'recovery_key': 'old'}).status_code == 400
+    result = client.post(unlock, headers=auth_headers, json={'password': DEFAULT_VAULT_MASTER_PASSWORD})
+    assert result.status_code == 200
+    assert result.headers['Cache-Control'] == 'no-store'
+    account = result.json()['data']
+    assert 'recovery_wrapped_vault_key' not in account
+    assert account['intake_key']['public_key']
+    assert DEFAULT_VAULT_MASTER_PASSWORD not in result.text
+    assert client.put('/api/vault/account/keys', headers=auth_headers, json={}).status_code == 404
 
 def _check_groups(client, headers):
     url = '/api/vault/account/groups'
@@ -83,7 +105,7 @@ def test_encrypted_groups_roundtrip_and_revision(client, auth_headers):
     _check_groups(client, auth_headers)
 
 
-def test_groups_protect_empty_reset_and_stale_account_changes(client, auth_headers):
+def test_groups_protect_initialized_vault_and_stale_account_changes(client, auth_headers):
     url = '/api/vault/account/groups'
     payload = {'blob': BOX, 'expected_key': ACCOUNT['kdf_salt'], 'expected_nonce': None}
     assert client.put(url, json=payload).status_code == 401
@@ -93,8 +115,7 @@ def test_groups_protect_empty_reset_and_stale_account_changes(client, auth_heade
         assert client.put(url, headers=auth_headers, json={**payload, **changes}).status_code == 400
     assert client.put(url, headers=auth_headers, json={**payload, 'expected_key': 'stale'}).status_code == 409
     assert client.put(url, headers=auth_headers, json=payload).status_code == 200
-    assert client.get('/api/vault/account', headers=auth_headers).json()['data']['can_reinitialize_empty'] is False
-    assert client.post('/api/vault/account', headers=auth_headers, json=_empty_reset()).status_code == 409
+    assert client.post('/api/vault/account/default', headers=auth_headers).status_code == 409
     create = {'blob': BOX, 'expected_group_nonce': None, 'expected_key': ACCOUNT['kdf_salt']}
     assert client.post('/api/vault/items', headers=auth_headers, json=create).status_code == 409
     create['expected_group_nonce'] = BOX['n']
@@ -131,84 +152,16 @@ def test_group_column_existing_sqlite_schema_migration():
         engine.dispose()
 
 
-def _empty_reset():
-    return {**ACCOUNT, 'kdf_salt': 'S' * 24, 'recovery_salt': 'R' * 24,
-            'replace_empty': {k: ACCOUNT[k] for k in ('kdf_salt', 'recovery_salt')}}
-
-
-def test_empty_reset_checks_current_material_and_rejects_stale_writers(client, auth_headers):
-    url = '/api/vault/account'
-    payload = _empty_reset()
-    assert client.post(url, json=payload).status_code == 401
-    assert client.post(url, json=payload, headers=auth_headers).status_code == 409
-    previous = _init_account(client, auth_headers)
-    assert client.get(url, headers=auth_headers).json()['data']['can_reinitialize_empty'] is True
-    for changes, code in [
-        ({'replace_empty': {}}, 400), ({'kdf_params': '[]'}, 400),
-        ({'recovery_wrapped_vault_key': {}}, 400), ({'kdf_salt': previous['kdf_salt']}, 400),
-        ({'replace_empty': {**payload['replace_empty'], 'recovery_salt': 'stale'}}, 409),
-    ]:
-        assert client.post(url, headers=auth_headers, json={**payload, **changes}).status_code == code
-    assert client.get(url, headers=auth_headers).json()['data']['kdf_salt'] == previous['kdf_salt']
-    result = client.post(url, headers=auth_headers, json=payload)
-    assert result.status_code == 200
-    assert result.json()['data']['id'] == previous['id']
-    assert client.post(url, headers=auth_headers, json=payload).status_code == 409
-    for stale in ({'blob': BOX}, {'blob': BOX, 'expected_key': previous['kdf_salt']}):
-        assert client.post('/api/vault/items', headers=auth_headers, json=stale).status_code == 409
-    assert client.post('/api/vault/items', headers=auth_headers,
-                       json={'blob': BOX, 'expected_key': payload['kdf_salt']}).status_code == 201
-    events = client.get('/api/vault/audit', headers=auth_headers).json()['data']['items']
-    assert [row['action'] for row in events].count('empty_vault_reinitialized') == 1
-
-
-def test_empty_reset_protects_live_deleted_items_and_files(client, auth_headers):
-    _init_account(client, auth_headers)
-    item = _create_item(client, auth_headers)
-    path = f"/api/vault/items/{item['id']}"
-    assert client.post(path + '/attachments', headers=auth_headers, json={'blob': BOX, 'size': 8}).status_code == 201
-    for in_trash in (False, True):
-        if in_trash:
-            assert client.delete(path, headers=auth_headers).status_code == 200
-        before = client.get('/api/vault/export', headers=auth_headers).json()['data']
-        assert client.get('/api/vault/account', headers=auth_headers).json()['data']['can_reinitialize_empty'] is False
-        assert client.post('/api/vault/account', headers=auth_headers, json=_empty_reset()).status_code == 409
-        after = client.get('/api/vault/export', headers=auth_headers).json()['data']
-        assert all(after[key] == before[key] for key in ('account', 'items', 'attachments'))
-
-
-def test_first_create_and_empty_reset_cannot_both_win(client, auth_headers, app):
+def test_concurrent_fixed_initialization_creates_one_vault(client, auth_headers, app):
     import asyncio
     import httpx
 
-    _init_account(client, auth_headers)
-
     async def race():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
-            return await asyncio.gather(
-                c.post('/api/vault/items', headers=auth_headers, json={'blob': BOX}),
-                c.post('/api/vault/account', headers=auth_headers, json=_empty_reset()))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as request:
+            responses = await asyncio.gather(*(request.post('/api/vault/account/default', headers=auth_headers) for _ in range(2)))
+            return sorted(response.status_code for response in responses)
 
-    writing, resetting = asyncio.run(race())
-    assert (writing.status_code, resetting.status_code) in {(201, 409), (409, 200)}
-    state = client.get('/api/vault/export', headers=auth_headers).json()['data']
-    if resetting.status_code == 200:
-        assert state['account']['kdf_salt'] == _empty_reset()['kdf_salt'] and not state['items']
-    else:
-        assert state['account']['kdf_salt'] == ACCOUNT['kdf_salt'] and len(state['items']) == 1
-
-
-def test_rotate_keys(client, auth_headers):
-    _init_account(client, auth_headers)
-    new_box = {'n': 'BBBBBBBBBBBBBBBB', 'ct': 'bmV3LWNpcGhlcnRleHQ='}
-    r = client.put('/api/vault/account/keys',
-                   json={'wrapped_vault_key': new_box, 'kdf_salt': 'bmV3c2FsdDEyMzQ1Njc4OTA='},
-                   headers=auth_headers)
-    assert r.status_code == 200
-    d = r.json()['data']
-    assert d['wrapped_vault_key'] == new_box
-    assert d['kdf_salt'] == 'bmV3c2FsdDEyMzQ1Njc4OTA='
-
+    assert asyncio.run(race()) == [201, 409]
 
 # ─── 条目 ────────────────────────────────────────────────
 
@@ -568,14 +521,7 @@ def test_append_is_atomic_and_stale_previews_cannot_add_duplicates(client, auth_
     assert client.get('/api/vault/items', headers=auth_headers).json()['data']['total'] == 3
 
 
-def test_rewrap_detects_stale_material_and_pwsvc_is_independent(client, auth_headers):
-    _init_account(client, auth_headers)
-    new = {'n': 'B' * 16, 'ct': 'Zml4dHVyZS1ib3g='}
-    update = {'wrapped_vault_key': new, 'kdf_salt': 'D' * 24,
-              'expected_key': ACCOUNT['kdf_salt'], 'expected_recovery': ACCOUNT['recovery_salt']}
-    response = client.put('/api/vault/account/keys', headers=auth_headers, json=update)
-    assert response.status_code == 200 and response.json()['data']['recovery_wrapped_vault_key'] == BOX
-    assert client.put('/api/vault/account/keys', headers=auth_headers, json=update).status_code == 409
+def test_pwsvc_is_independent(client):
     from app.main import MODULES
     from app.shared.modules import module_for_path
     assert 'pwsvc' in MODULES and module_for_path('/api/pwsvc/projects') == 'pwsvc'
@@ -624,14 +570,7 @@ def test_library_roundtrip_on_real_postgresql(client, auth_headers, tmp_path, mo
             batch = {'expected_key': ACCOUNT['kdf_salt'], 'expected_items': [[i['id'], i['blob']['n']] for i in rows], 'items': [BOX]}
             assert pg.post('/api/vault/items/append', headers=auth_headers, json=batch).status_code == 201
             assert pg.post('/api/vault/items/append', headers=auth_headers, json=batch).status_code == 409
-            assert pg.post('/api/vault/account', headers=auth_headers, json=_empty_reset()).status_code == 409
-            snapshot = pg.get('/api/vault/export', headers=auth_headers).json()['data']
-            for item in snapshot['items']:
-                assert pg.delete(f"/api/vault/items/{item['id']}/purge", headers=auth_headers).status_code == 200
-            assert pg.post('/api/vault/account', headers=auth_headers, json=_empty_reset()).status_code == 200
-            assert pg.post('/api/vault/items', headers=auth_headers, json={'blob': BOX}).status_code == 409
-            assert pg.post('/api/vault/items', headers=auth_headers,
-                           json={'blob': BOX, 'expected_key': _empty_reset()['kdf_salt']}).status_code == 201
+            assert pg.post('/api/vault/account/default', headers=auth_headers).status_code == 409
     finally:
         try:
             if pg_app is not None:

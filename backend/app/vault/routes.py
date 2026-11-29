@@ -1,9 +1,9 @@
 """
 Vault API（零知识密码库）
 
-服务端职责边界（重要）：
+浏览器 HTTP API 的职责边界：
 - 只存取密文（blob = {n, ct}）与包裹后的 VEK 材料；不理解、不解析、不搜索内容
-- 不提供任何明文敏感字段的接口（API 层面不存在 password/secret 参数）
+- 浏览器 HTTP API 只接收密文。远端添加密码工具单独使用接收公钥加密输入。
 - 不做密码强度/复用分析（客户端解密后自行完成）
 - 审计日志只记 action + item_id + 时间
 
@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
+from pydantic import ValidationError
 from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.exc import OperationalError
 
@@ -24,6 +25,8 @@ from app.db import db, run_db
 from app.shared.auth import require_basic
 from app.shared.response import api_response
 from app.shared.timestamps import _iso
+from app.vault.default_setup import check_fixed_material, create_default_material, matches_fixed_password
+from app.vault.intake import IntakeMaterial
 from app.vault.models import VaultAccount, VaultItem, VaultAttachment, VaultAuditLog
 
 router = APIRouter(prefix='/api/vault', dependencies=[Depends(require_basic)], tags=['vault'])
@@ -141,7 +144,8 @@ def _items_response(rows) -> Response:
 def _empty_library(session):
     items = select(VaultItem.id).exists()
     attachments = select(VaultAttachment.id).exists()
-    groups = select(VaultAccount.id).where(VaultAccount.group_catalog.is_not(None)).exists()
+    groups = select(VaultAccount.id).where(
+        VaultAccount.group_catalog.is_not(None) | VaultAccount.category_catalog.is_not(None)).exists()
     return not session.scalar(select(items | attachments | groups))
 
 
@@ -152,64 +156,57 @@ async def get_account():
         account = db.session.query(VaultAccount).first()
         if not account:
             return api_response(None, 404, 'Vault 未初始化')
-        return api_response({**account.to_dict(), 'can_reinitialize_empty': _empty_library(db.session)})
+        return api_response(account.to_dict())
     return await run_db(_retry_locked(_impl))
 
 
-def initialize_account(session, data):
-    """Create keys, or replace both wrappers only for the exact, still empty library."""
-    _lock_bulk_write(session)
-    accounts = session.scalars(select(VaultAccount).limit(2)).all()
-    previous = accounts[0] if accounts else None
-    replacing = 'replace_empty' in data
-    if not replacing and previous:
-        return api_response(None, 409, 'Vault 已初始化')
-    if replacing:
-        expected = data['replace_empty']
-        if not isinstance(expected, dict) or set(expected) != {'kdf_salt', 'recovery_salt'}:
-            return api_response(None, 400, '需要原空库的两项密钥标识')
-        if (len(accounts) != 1 or previous.kdf_salt != expected['kdf_salt']
-                or previous.recovery_salt != expected['recovery_salt']):
-            return api_response(None, 409, '密码库已变化，请刷新后重试')
-        if not _empty_library(session):
-            return api_response(None, 409, '库中已有账号、最近删除、附件或分组，无法重新设置空库')
-        if data.get('kdf_salt') == previous.kdf_salt or data.get('recovery_salt') == previous.recovery_salt:
-            return api_response(None, 400, '重新设置需要全新的加密材料')
+@router.post('/account/default')
+async def init_default_account(request: Request):
+    if await _json_body(request):
+        return api_response(None, 400, '新建密码库使用后台固定主密码')
 
-    try:
-        params = data['kdf_params'] if isinstance(data['kdf_params'], dict) else json.loads(data['kdf_params'])
-    except (KeyError, TypeError, ValueError):
-        return api_response(None, 400, 'kdf_params 必须是对象')
-    if not isinstance(params, dict) or any(type(params.get(k)) is not int or params[k] < minimum
-                                           for k, minimum in (('t', 1), ('m', 8192), ('p', 1))):
-        return api_response(None, 400, 'kdf_params 非法（需 t>=1, m>=8192, p>=1）')
-    if data.get('kdf_algo') != 'argon2id':
-        return api_response(None, 400, 'kdf_algo 仅支持 argon2id')
-    for field in ('kdf_salt', 'recovery_salt'):
-        val = data.get(field)
-        if not isinstance(val, str) or not 16 <= len(val) <= 64:
-            return api_response(None, 400, f'{field} 非法')
-    for field in ('wrapped_vault_key', 'recovery_wrapped_vault_key'):
-        if not _valid_box(data.get(field)):
-            return api_response(None, 400, f'{field} 必须是 {{n, ct}} 密文结构')
+    def save():
+        _lock_bulk_write()
+        if not _empty_library(db.session) or db.session.scalar(select(VaultAccount.id).limit(1)):
+            return api_response(None, 409, '密码库已初始化或已有数据')
+        db.session.add(VaultAccount(**create_default_material()))
+        _audit('vault_initialized')
+        db.session.commit()
+        return api_response(None, 201, '创建成功')
 
-    account = previous if previous is not None else VaultAccount()
-    account.kdf_algo = 'argon2id'
-    account.kdf_params = json.dumps({k: params[k] for k in ('t', 'm', 'p')})
-    account.kdf_salt = data['kdf_salt']
-    account.recovery_salt = data['recovery_salt']
-    for field in ('wrapped_vault_key', 'recovery_wrapped_vault_key'):
-        setattr(account, field, json.dumps({k: data[field][k] for k in ('n', 'ct')}))
-    session.add(account)
-    session.add(VaultAuditLog(action='empty_vault_reinitialized' if replacing else 'vault_initialized'))
-    session.commit()
-    return api_response(account.to_dict(), 200 if replacing else 201, '空密码库已重新设置' if replacing else '创建成功')
+    return await run_db(_retry_locked(save))
 
 
-@router.post('/account')
-async def init_account(request: Request):
+@router.post('/account/unlock')
+async def unlock_account(request: Request):
     data = await _json_body(request)
-    return await run_db(_retry_locked(lambda: initialize_account(db.session, data)))
+    if set(data) != {'password'} or not matches_fixed_password(data['password']):
+        return api_response(None, 400, '主密码不正确')
+    response = await get_account()
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+@router.put('/account/intake-key')
+async def save_intake_key(request: Request):
+    data = await _json_body(request)
+    if set(data) != {'expected_key', 'intake_key'}:
+        return api_response(None, 400, '需要密码库版本和接收公钥材料')
+    try:
+        material = IntakeMaterial.model_validate(data['intake_key'])
+    except ValidationError:
+        return api_response(None, 400, '接收密钥材料无效')
+
+    def save():
+        _lock_bulk_write()
+        account = db.session.query(VaultAccount).first()
+        if not account or data['expected_key'] != account.kdf_salt:
+            return api_response(None, 409, '密码库版本已变化')
+        if account.intake_key is None:
+            account.intake_key = material.model_dump_json()
+            db.session.commit()
+        return api_response({'intake_key': orjson.loads(account.intake_key)})
+
+    return await run_db(_retry_locked(save))
 
 
 def _valid_group_box(box):
@@ -218,78 +215,62 @@ def _valid_group_box(box):
 
 @router.put('/account/groups')
 async def update_groups(request: Request):
+    return await _update_catalog(request, replace_group_catalog)
+
+
+@router.put('/account/categories')
+async def update_categories(request: Request):
+    return await _update_catalog(request, replace_category_catalog, check_items=True)
+
+
+async def _update_catalog(request, replace, *, check_items=False):
     data = await _json_body(request)
-    if set(data) != {'blob', 'expected_key', 'expected_nonce'} or not _valid_group_box(data['blob']):
-        return api_response(None, 400, '需要分组目录密文和原版本标识')
+    snapshot = data.get('expected_items') if check_items else None
+    keys = set(data) - ({'expected_items'} if check_items else set())
+    if keys != {'blob', 'expected_key', 'expected_nonce'} or not _valid_group_box(data['blob']):
+        return api_response(None, 400, '需要目录密文和原版本标识')
     expected, box = data['expected_nonce'], data['blob']
     if not isinstance(data['expected_key'], str) or (expected is not None and not isinstance(expected, str)):
-        return api_response(None, 400, '分组版本标识无效')
+        return api_response(None, 400, '目录版本标识无效')
+    if snapshot is not None and not _valid_snapshot(snapshot):
+        return api_response(None, 400, '账号版本清单无效')
 
     def _impl():
         _lock_bulk_write()
-        account = db.session.query(VaultAccount).first()
-        if not account:
-            return api_response(None, 404, 'Vault 未初始化')
-        if account.kdf_salt != data['expected_key']:
-            return api_response(None, 409, '密码库密钥已变化，请重新解锁')
-        current = orjson.loads(account.group_catalog) if account.group_catalog else None
-        if current != box:
-            current_nonce = current['n'] if current else None
-            if current_nonce != expected:
-                return api_response(None, 409, '分组已在其他窗口更新，请核对后再保存')
-            if box and box['n'] == current_nonce:
-                return api_response(None, 400, '分组密文需要新的随机数')
-            account.group_catalog = orjson.dumps(box).decode() if box else None
-            _audit('groups_updated')
+        if snapshot is not None and not item_versions_match(snapshot):
+            return api_response(None, 409, '账号列表已变化，请重新确认类别归属')
+        result = replace(data['expected_key'], expected, box)
+        if result.status_code < 400:
             db.session.commit()
-        return api_response({'group_catalog': box})
+        return result
     return await run_db(_retry_locked(_impl))
 
 
-@router.put('/account/keys')
-async def rotate_keys(request: Request):
-    """主密码修改 / Recovery Key 轮换：仅替换包裹材料与（可选）新盐/参数"""
-    data = await _json_body(request)
+def replace_group_catalog(expected_key, expected_nonce, box):
+    return _replace_catalog('group_catalog', '分组', 'groups_updated', expected_key, expected_nonce, box)
 
-    def _impl():
-        _lock_bulk_write()
-        account = db.session.query(VaultAccount).first()
-        if not account:
-            return api_response(None, 404, 'Vault 未初始化')
-        if (('expected_key' in data and data['expected_key'] != account.kdf_salt)
-                or ('expected_recovery' in data and data['expected_recovery'] != account.recovery_salt)):
-            return api_response(None, 409, '密钥已变化，请重新解锁后再试')
 
-        if 'wrapped_vault_key' in data:
-            if not _valid_box(data['wrapped_vault_key']):
-                return api_response(None, 400, 'wrapped_vault_key 必须是 {n, ct} 密文结构')
-            account.wrapped_vault_key = json.dumps(data['wrapped_vault_key'])
-            if data.get('kdf_salt'):
-                if not isinstance(data['kdf_salt'], str) or not (16 <= len(data['kdf_salt']) <= 64):
-                    return api_response(None, 400, 'kdf_salt 非法')
-                account.kdf_salt = data['kdf_salt']
-            if data.get('kdf_params'):
-                try:
-                    params = data['kdf_params'] if isinstance(data['kdf_params'], dict) else json.loads(data['kdf_params'])
-                except (TypeError, ValueError):
-                    return api_response(None, 400, 'kdf_params 非法')
-                if not (isinstance(params.get('t'), int) and isinstance(params.get('m'), int) and isinstance(params.get('p'), int)):
-                    return api_response(None, 400, 'kdf_params 非法')
-                account.kdf_params = json.dumps(params)
+def replace_category_catalog(expected_key, expected_nonce, box):
+    return _replace_catalog('category_catalog', '类别', 'categories_updated', expected_key, expected_nonce, box)
 
-        if 'recovery_wrapped_vault_key' in data:
-            if not _valid_box(data['recovery_wrapped_vault_key']):
-                return api_response(None, 400, 'recovery_wrapped_vault_key 必须是 {n, ct} 密文结构')
-            account.recovery_wrapped_vault_key = json.dumps(data['recovery_wrapped_vault_key'])
-            if data.get('recovery_salt'):
-                if not isinstance(data['recovery_salt'], str) or not (16 <= len(data['recovery_salt']) <= 64):
-                    return api_response(None, 400, 'recovery_salt 非法')
-                account.recovery_salt = data['recovery_salt']
 
-        _audit('vault_keys_rotated')
-        db.session.commit()
-        return api_response(account.to_dict())
-    return await run_db(_retry_locked(_impl))
+def _replace_catalog(field, label, action, expected_key, expected_nonce, box):
+    account = db.session.query(VaultAccount).first()
+    if not account:
+        return api_response(None, 404, 'Vault 未初始化')
+    if account.kdf_salt != expected_key:
+        return api_response(None, 409, '密码库密钥已变化，请重新解锁')
+    raw = getattr(account, field)
+    current = orjson.loads(raw) if raw else None
+    if current != box:
+        current_nonce = current['n'] if current else None
+        if current_nonce != expected_nonce:
+            return api_response(None, 409, f'{label}已在其他窗口更新，请核对后再保存')
+        if box and box['n'] == current_nonce:
+            return api_response(None, 400, f'{label}密文需要新的随机数')
+        setattr(account, field, orjson.dumps(box).decode() if box else None)
+        _audit(action)
+    return api_response({field: box})
 
 
 # ─── 条目 ────────────────────────────────────────────────
@@ -309,29 +290,63 @@ async def list_items(request: Request):
     return await run_db(_retry_locked(_impl))
 
 
-def _lock_item_write():
+def _lock_item_write(*, sqlite_write_started=False):
     if db.engine.dialect.name == 'sqlite':
-        db.session.execute(text('BEGIN IMMEDIATE'))
+        if not sqlite_write_started:
+            db.session.execute(text('BEGIN IMMEDIATE'))
     else:
         db.session.execute(text('LOCK TABLE vault_accounts IN ROW EXCLUSIVE MODE'))
 
 
 def _check_item_context(data, *, creating=False):
-    if 'expected_key' in data or 'expected_group_nonce' in data:
-        query = select(VaultAccount.kdf_salt)
-        if 'expected_group_nonce' in data:
-            query = query.add_columns(VaultAccount.group_catalog)
+    directories = {'expected_group_nonce': ('group_catalog', '分组'),
+                   'expected_category_nonce': ('category_catalog', '类别')}
+    checked = {param: column for param, column in directories.items() if param in data}
+    if 'expected_key' in data or checked:
+        query = select(VaultAccount.kdf_salt, *(getattr(VaultAccount, field) for field, _ in checked.values()))
         row = db.session.execute(query.limit(1)).first()
         if not row or data.get('expected_key') != row.kdf_salt:
             return api_response(None, 409, '密码库密钥已变化，请重新解锁')
-        if 'expected_group_nonce' in data:
-            nonce = orjson.loads(row.group_catalog)['n'] if row.group_catalog else None
-            if data['expected_group_nonce'] != nonce:
-                return api_response(None, 409, '分组已在其他窗口更新，请重新选择分组')
+        for param, (field, label) in checked.items():
+            raw = getattr(row, field)
+            nonce = orjson.loads(raw)['n'] if raw else None
+            if data[param] != nonce:
+                return api_response(None, 409, f'{label}已在其他窗口更新，请重新选择')
     elif creating and db.session.scalar(select(select(VaultAuditLog.id).where(
                 VaultAuditLog.action == 'empty_vault_reinitialized').exists())):
         return api_response(None, 409, '空库已重新设置，请刷新后使用当前密钥保存')
     return None
+
+
+def create_entry_record(data):
+    item = VaultItem(
+        blob=json.dumps(data['blob']),
+        favorite=bool(data.get('favorite')),
+        password_updated_at=_iso_or_none(data.get('password_updated_at')),
+    )
+    db.session.add(item)
+    db.session.flush()
+    _audit('created', item.id)
+    return item
+
+
+def replace_entry_record(item, data, *, favorite_only=False):
+    old_pw_at = item.password_updated_at
+    if not favorite_only:
+        item.blob = json.dumps(data['blob'])
+    if 'favorite' in data:
+        item.favorite = bool(data.get('favorite'))
+    if 'password_updated_at' in data:
+        item.password_updated_at = _iso_or_none(data.get('password_updated_at'))
+    _audit('updated', item.id)
+    if item.password_updated_at and old_pw_at and item.password_updated_at != old_pw_at:
+        _audit('password_changed', item.id)
+
+
+def purge_entry_record(item):
+    db.session.execute(delete(VaultAttachment).where(VaultAttachment.item_id == item.id))
+    db.session.delete(item)
+    _audit('purged', item.id)
 
 
 @router.post('/items')
@@ -345,14 +360,7 @@ async def create_item(request: Request):
         error = _check_item_context(data, creating=True)
         if error is not None:
             return error
-        item = VaultItem(
-            blob=json.dumps(data['blob']),
-            favorite=bool(data.get('favorite')),
-            password_updated_at=_iso_or_none(data.get('password_updated_at')),
-        )
-        db.session.add(item)
-        db.session.flush()
-        _audit('created', item.id)
+        item = create_entry_record(data)
         db.session.commit()
         return api_response(item.to_dict(), 201, '创建成功')
     return await run_db(_retry_locked(_impl))
@@ -363,7 +371,8 @@ async def update_item(item_id: int, request: Request):
     data = await _json_body(request)
 
     def _impl():
-        guarded = any(key in data for key in ('expected_key', 'expected_item_nonce', 'expected_group_nonce'))
+        guard_keys = {'expected_key', 'expected_item_nonce', 'expected_group_nonce', 'expected_category_nonce'}
+        guarded = bool(guard_keys & data.keys())
         query = db.session.query(VaultItem).filter(VaultItem.id == item_id)
         if guarded:
             _lock_item_write()
@@ -377,20 +386,11 @@ async def update_item(item_id: int, request: Request):
         if guarded and (item.deleted_at or ('expected_item_nonce' in data and
                         data['expected_item_nonce'] != orjson.loads(item.blob)['n'])):
             return api_response(None, 409, '账号已在其他窗口修改，请重新打开后再编辑')
-        fields = data.keys() - {'expected_key', 'expected_group_nonce', 'expected_item_nonce'}
+        fields = data.keys() - guard_keys
         favorite_only = fields == {'favorite'} and type(data['favorite']) is bool
         if not favorite_only and not _valid_box(data.get('blob')):
             return api_response(None, 400, 'blob 必须是 {n, ct} 密文结构')
-        old_pw_at = item.password_updated_at
-        if not favorite_only:
-            item.blob = json.dumps(data['blob'])
-        if 'favorite' in data:
-            item.favorite = bool(data.get('favorite'))
-        if 'password_updated_at' in data:
-            item.password_updated_at = _iso_or_none(data.get('password_updated_at'))
-        _audit('updated', item.id)
-        if item.password_updated_at and old_pw_at and item.password_updated_at != old_pw_at:
-            _audit('password_changed', item.id)   # 只记行为，不记任何旧/新密码
+        replace_entry_record(item, data, favorite_only=favorite_only)
         db.session.commit()
         return api_response(item.to_dict())
     return await run_db(_retry_locked(_impl))
@@ -431,9 +431,7 @@ async def purge_item(item_id: int):
         item = db.session.query(VaultItem).filter(VaultItem.id == item_id).first()
         if not item:
             return api_response(None, 404, '条目不存在')
-        db.session.query(VaultAttachment).filter(VaultAttachment.item_id == item_id).delete(synchronize_session=False)
-        db.session.delete(item)
-        _audit('purged', item_id)
+        purge_entry_record(item)
         db.session.commit()
         return api_response({'id': item_id, 'attachments_purged': True})
     return await run_db(_retry_locked(_impl))
@@ -465,6 +463,13 @@ def _attachment_cipher_limit(size):
     file_chars = 4 * ((size + 2) // 3)
     encrypted_bytes = file_chars + 4096 + 16
     return max(_LEGACY_ATTACHMENT_CIPHER_LIMIT, 4 * ((encrypted_bytes + 2) // 3))
+
+
+def create_attachment_record(item_id, box, size):
+    attachment = VaultAttachment(item_id=item_id, blob=orjson.dumps(box).decode(), size=size)
+    db.session.add(attachment)
+    _audit('attachment_added', item_id)
+    return attachment
 
 
 def _live_item(item_id):
@@ -509,9 +514,7 @@ async def add_attachment(item_id: int, request: Request):
             return api_response(None, 413, f'附件明文需在 0–{ATTACHMENT_MAX_BYTES // 1024 // 1024}MB 之间')
         if len(box['ct']) > _attachment_cipher_limit(size):
             return api_response(None, 413, f'附件密文超过上限（明文约 {ATTACHMENT_MAX_BYTES // 1024 // 1024}MB）')
-        a = VaultAttachment(item_id=item_id, blob=orjson.dumps(box).decode(), size=size)
-        db.session.add(a)
-        _audit('attachment_added', item_id)
+        a = create_attachment_record(item_id, box, size)
         db.session.commit()
         return api_response(a.to_dict(), 201)
     return await run_db(_retry_locked(_impl))
@@ -557,11 +560,12 @@ async def list_audit(request: Request):
     return await run_db(_retry_locked(_impl))
 
 
-def _lock_bulk_write(session=None):
+def _lock_bulk_write(session=None, *, sqlite_write_started=False):
     """Fence competing item/attachment writes for a whole-library change, including empty libraries."""
     session = db.session if session is None else session
     if session.get_bind().dialect.name == 'sqlite':
-        session.execute(text('BEGIN IMMEDIATE'))
+        if not sqlite_write_started:
+            session.execute(text('BEGIN IMMEDIATE'))
     else:
         session.execute(text('LOCK TABLE vault_accounts, vault_items, vault_attachments IN SHARE ROW EXCLUSIVE MODE'))
 
@@ -571,6 +575,12 @@ def _valid_snapshot(rows):
         isinstance(row, list) and len(row) == 2 and type(row[0]) is int and isinstance(row[1], str)
         for row in rows
     )
+
+
+def item_versions_match(snapshot):
+    rows = db.session.execute(select(VaultItem.id, VaultItem.blob))
+    versions = {item_id: orjson.loads(blob).get('n') for item_id, blob in rows}
+    return len(versions) == len(snapshot) and versions == dict(snapshot)
 
 
 @router.post('/items/append')
@@ -603,30 +613,37 @@ async def append_items(request: Request):
     return await run_db(_retry_locked(_impl))
 
 
+def backup_snapshot():
+    account = db.session.query(VaultAccount).first()
+    if not account:
+        return None
+    rows = db.session.execute(select(*_ITEM_COLS).order_by(VaultItem.id)).all()
+    items = [{'id': r[0], 'blob': orjson.loads(r[1] or '{}'), 'favorite': bool(r[2]),
+              'last_used_at': _iso(r[3]), 'password_updated_at': _iso(r[4]),
+              'deleted_at': _iso(r[5]), 'created_at': _iso(r[6]), 'updated_at': _iso(r[7])}
+             for r in rows]
+    attachments = [a.to_dict() for a in db.session.scalars(select(VaultAttachment).order_by(VaultAttachment.id))]
+    return {'format': 'doublog-vault-backup', 'version': 2,
+            'account': account.to_dict(), 'items': items, 'attachments': attachments}
+
+
+def export_backup_response():
+    if db.engine.dialect.name == 'sqlite':
+        db.session.execute(text('BEGIN IMMEDIATE'))
+    else:
+        db.session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+    snapshot = backup_snapshot()
+    if snapshot is None:
+        return api_response(None, 404, 'Vault 未初始化')
+    _audit('exported')
+    db.session.commit()
+    return api_response({**snapshot, 'exported_at': datetime.now(timezone.utc).isoformat()})
+
+
 @router.get('/export')
 async def export_vault():
     """v2 加密快照包含回收站和附件；密钥、条目及附件来自同一数据库快照。"""
-    def _impl():
-        if db.engine.dialect.name == 'sqlite':
-            db.session.execute(text('BEGIN IMMEDIATE'))
-        else:
-            db.session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
-        account = db.session.query(VaultAccount).first()
-        if not account:
-            return api_response(None, 404, 'Vault 未初始化')
-        rows = db.session.execute(select(*_ITEM_COLS)).all()
-        items = [{'id': r[0], 'blob': orjson.loads(r[1] or '{}'), 'favorite': bool(r[2]),
-                  'last_used_at': _iso(r[3]), 'password_updated_at': _iso(r[4]),
-                  'deleted_at': _iso(r[5]), 'created_at': _iso(r[6]), 'updated_at': _iso(r[7])}
-                 for r in rows]
-        attachments = [a.to_dict() for a in db.session.scalars(select(VaultAttachment)).all()]
-        materials = account.to_dict()
-        _audit('exported')
-        db.session.commit()
-        return api_response({'format': 'doublog-vault-backup', 'version': 2,
-                             'exported_at': datetime.now(timezone.utc).isoformat(),
-                             'account': materials, 'items': items, 'attachments': attachments})
-    return await run_db(_retry_locked(_impl))
+    return await run_db(_retry_locked(export_backup_response))
 
 
 def _prepare_backup(data):
@@ -645,21 +662,22 @@ def _prepare_backup(data):
     if not isinstance(params, dict) or any(type(params.get(k)) is not int or params[k] < minimum
                                            for k, minimum in (('t', 1), ('m', 8192), ('p', 1))):
         raise ValueError('备份 KDF 参数非法')
-    account = {'kdf_algo': 'argon2id', 'kdf_params': json.dumps(params)}
-    for field in ('kdf_salt', 'recovery_salt'):
-        val = raw_account.get(field)
-        if not isinstance(val, str) or not 16 <= len(val) <= 64:
-            raise ValueError('备份账号材料不完整')
-        account[field] = val
-    for field in ('wrapped_vault_key', 'recovery_wrapped_vault_key'):
-        val = raw_account.get(field)
-        if not _valid_box(val):
-            raise ValueError('备份账号材料不完整')
-        account[field] = orjson.dumps({'n': val['n'], 'ct': val['ct']}).decode()
-    groups = raw_account.get('group_catalog')
-    if not _valid_group_box(groups):
-        raise ValueError('备份的分组目录密文结构非法')
-    account['group_catalog'] = orjson.dumps(groups).decode() if groups else None
+    salt, wrapped = raw_account.get('kdf_salt'), raw_account.get('wrapped_vault_key')
+    if not isinstance(salt, str) or not 16 <= len(salt) <= 64 or not _valid_box(wrapped):
+        raise ValueError('备份账号材料不完整')
+    check_fixed_material(params, salt, wrapped)
+    account = {'kdf_algo': 'argon2id', 'kdf_params': json.dumps(params), 'kdf_salt': salt,
+               'wrapped_vault_key': orjson.dumps({'n': wrapped['n'], 'ct': wrapped['ct']}).decode()}
+    for field in ('group_catalog', 'category_catalog'):
+        catalog = raw_account.get(field)
+        if not _valid_group_box(catalog):
+            raise ValueError('备份目录密文结构非法')
+        account[field] = orjson.dumps(catalog).decode() if catalog is not None else None
+    intake_key = raw_account.get('intake_key')
+    try:
+        account['intake_key'] = IntakeMaterial.model_validate(intake_key).model_dump_json() if intake_key is not None else None
+    except ValidationError:
+        raise ValueError('备份接收密钥材料无效') from None
 
     if not isinstance(data.get('items'), list):
         raise ValueError('备份缺少条目列表')
@@ -703,6 +721,24 @@ def _prepare_backup(data):
     return account, items, attachments
 
 
+def restore_backup_records(materials, items, attachments, account):
+    if not account:
+        account = VaultAccount()
+        db.session.add(account)
+    for key, value in materials.items():
+        setattr(account, key, value)
+    account.recovery_salt = ''
+    account.recovery_wrapped_vault_key = '{}'
+    db.session.execute(delete(VaultAttachment))
+    db.session.execute(delete(VaultItem))
+    db.session.add_all(items)
+    db.session.flush()
+    if attachments:
+        db.session.execute(insert(VaultAttachment), [dict(row, item_id=item.id) for item, row in attachments])
+    _audit('imported')
+    return {'imported_items': len(items), 'imported_attachments': len(attachments)}
+
+
 @router.post('/import')
 async def import_vault(request: Request):
     data = await _json_body(request)
@@ -716,18 +752,7 @@ async def import_vault(request: Request):
         account = db.session.query(VaultAccount).first()
         if 'expected_key' in data and (account.kdf_salt if account else None) != data['expected_key']:
             return api_response(None, 409, '密码库已变化，请重新打开备份')
-        if not account:
-            account = VaultAccount()
-            db.session.add(account)
-        for key, value in materials.items():
-            setattr(account, key, value)
-        db.session.execute(delete(VaultAttachment))
-        db.session.execute(delete(VaultItem))
-        db.session.add_all(items)
-        db.session.flush()
-        if attachments:
-            db.session.execute(insert(VaultAttachment), [dict(row, item_id=item.id) for item, row in attachments])
-        _audit('imported')
+        result = restore_backup_records(materials, items, attachments, account)
         db.session.commit()
-        return api_response({'imported_items': len(items), 'imported_attachments': len(attachments)})
+        return api_response(result)
     return await run_db(_retry_locked(_impl))

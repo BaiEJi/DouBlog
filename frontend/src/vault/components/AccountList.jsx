@@ -10,20 +10,19 @@ import { decryptBlob } from './crypto'
 import { createVaultTaskScope, decryptBatches } from './session'
 import { Favicon, I } from './ui'
 
-export function AccountList({ items, query, catalog, category, setCategory, tag, setTag, identity, setIdentity, mode, setMode,
+export function AccountList({ items, query, catalog, category, setCategory, identity, setIdentity, mode, setMode,
   groupFilter, groupNames, groupsAvailable, siteFilter, setSiteFilter, siteOptions, selectedId, onSelect, onManage, onUsed, copier, compact, loading }) {
-  const [filtersOpen, setFiltersOpen] = useState(Boolean(category || tag || identity || siteFilter))
-  const tags = useMemo(() => [...new Set(items.flatMap(i => i.data.tags || []))].sort(), [items])
+  const [filtersOpen, setFiltersOpen] = useState(Boolean(category || identity || siteFilter))
   const identities = useMemo(() => [...new Set(items.flatMap(i => accountIdentities(i.data)))].sort(), [items])
   const rows = useMemo(() => items.filter(i => (
     (mode !== 'favorites' || i.favorite) && (mode !== 'recent' || i.last_used_at)
-    && (!category || i.data.category === category) && (!tag || i.data.tags?.includes(tag))
+    && (!category || i.data.category === category)
     && (!identity || accountIdentities(i.data).includes(identity))
     && (groupFilter === null || accountGroupId(i.data, groupNames) === groupFilter)
     && matchesSite(i.data, siteFilter)
     && itemMatches(i, query, groupsAvailable ? groupNames.get(i.data.group_id) || UNGROUPED : '')
   )).sort(mode === 'recent' ? (a, b) => b.last_used_at.localeCompare(a.last_used_at) || b.id - a.id : accountOrder),
-  [items, query, category, tag, identity, mode, groupFilter, groupNames, groupsAvailable, siteFilter])
+  [items, query, category, identity, mode, groupFilter, groupNames, groupsAvailable, siteFilter])
   const short = !compact && rows.length <= 7
   return <section className={'vault-account-list' + (compact ? ' is-compact' : short ? ' is-short' : '')} aria-label="账号列表">
     <div className="vault-filters">
@@ -32,13 +31,12 @@ export function AccountList({ items, query, catalog, category, setCategory, tag,
           <button key={key} aria-pressed={mode === key} onClick={() => setMode(key)}>{name}</button>)}
       </div>
       <span className="vault-list-count">{rows.length} 个账号</span>
-      <button className="vault-button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>筛选{category || tag || identity || siteFilter ? ' ·' : ''}</button>
+      <button className="vault-button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>筛选{category || identity || siteFilter ? ' ·' : ''}</button>
     </div>
     {filtersOpen && <div className="vault-filters">
       <Select aria-label="筛选所属网站" size="sm" value={siteFilter} onChange={setSiteFilter} options={siteOptions} />
       <Select aria-label="账号分类" size="sm" value={category} onChange={setCategory}
         options={[{ value: '', label: '全部分类' }, ...catalog.map(c => ({ value: c.key, label: c.label }))]} />
-      <Select aria-label="账号标签" size="sm" value={tag} onChange={setTag} options={[{ value: '', label: '全部标签' }, ...tags]} />
       <Select aria-label="绑定账号或身份" size="sm" value={identity} onChange={setIdentity}
         options={[{ value: '', label: '全部身份' }, ...identities]} />
       <button className="vault-button" onClick={onManage}>管理类别</button>

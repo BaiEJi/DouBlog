@@ -147,7 +147,9 @@ invalidatePost(id)     // 编辑保存/删除后失效；LRU 上限 50 条
 - `blog/api.js`：`fetchPosts(params,{signal})` 为当前首页分页/搜索入口；fetchWorkspaces / createWorkspace / fetchPostTree / prefetchPost·takeCachedPost·setCachedPost·invalidatePost（按账号/数据库隔离的SWR缓存）/ uploadImage / fetchRecentPosts / fetchBacklinks；保留旧 fetchAllPosts / searchPosts helper，但首页不再调用；并透传 `apiFetch, API_BASE`
 - `blog/diary/api.js`（日记子域）：条目 CRUD/动作/快速录入、分册 CRUD、日历/热力图/那年今日/统计/趋势/年度回顾、分享（含免登录 `diaryPublicShare` 走 API_BASE 直连）、导出、模板/引导
 - `vault/api.js` 封装密码库的条目、附件、审计和备份。`pwsvc/api.js` 独立封装项目、策略、用户和校验日志。两者经 `shared/client.js` 使用站点会话。
-- 密码库每次解锁会重新读取密钥材料。已登录用户在「忘记主密码」页可为完全空的库重新设置主密码并领取新的恢复密钥。
+- 密码库锁屏提交固定主密码给后端核对，由浏览器解包返回的加密密钥。新建密码库使用固定主密码。
+- 密码库账号表单将昵称放在登录账号旁，分类、邮箱、手机号和绑定身份沿用原条目中的值。
+- 账号表单和详情使用简化后的字段。历史登录方式和标签随密文保留，账号搜索和筛选使用其余字段。
 - 「我的账号」列表左侧按分组筛选，右侧的收藏、最近使用和其他筛选叠加生效。新增账号默认使用当前分组，编辑时可通过统一下拉框更换分组。Ctrl/Cmd+K 搜索所有分组。
 - 账号编辑器使用可输入的统一选择器填写「所属网站」。列表可按网站筛选，宽列表单列展示网站，较窄的列表在账号名称下方显示网站。字段随条目加密。
 - `logs/api.js`：sdklogSearch / sdklogSysnames
@@ -297,6 +299,12 @@ api.js 走 apiFetch（admin 接口走统一登录会话）；网关调用（sk-�
 
 工作台进入 /pulse，公共侧栏提供监控总览、服务器和掉线事件。服务器与端点可直达详情页，事件筛选随 URL 保存。表单复用公共模态和 Select，组件统一通过 pulse/api.js 请求数据并使用共享 QueryClient。状态每 5 秒刷新，图表只在端点详情有历史时加载。详见[模块文档](docs/modules/pulse.md)。
 
+### 密码库本地 MCP
+
+frontend/tools/run-vault-mcp.mjs 是运行在 Agent 设备上的 stdio 入口。它通过配置中心令牌连接 DouBlog，复用密码库的 crypto.js、搜索、身份、安全分析、改密历史和 TOTP 逻辑。浏览器和本地 MCP 共用加密分组、自定义类别和备份格式。[接入和工具](docs/modules/vault.md#mcp-接入)
+
+新建密码库时为远端 `add_password` 自动生成并登记接收公钥。浏览器和本地 MCP 都能读取该工具保存的条目，登记的接收私钥由内存里的库密钥解开。
+
 ## 6. 样式与主题
 
 - Tailwind CSS 4（`@tailwindcss/vite` 插件），类名写在 JSX，无独立组件库
@@ -336,7 +344,7 @@ bash shell/frontend/start.sh dev     # 一键：dev server
   `'^/api(/|$)'`；新增前端一级路由若与代理前缀撞车同理。
 - **页面布局约定（2026-10-17 更新；2026-10-24 侧栏可调宽/折叠）**：App 的 ModuleFrame 将所有业务模块包入同一 `shared/ModuleShell.jsx`（文章详情/新建/编辑均属于 blog）。左侧栏默认 220px、sticky（`h-screen`），右边界手柄可拖动或键盘调整（180–420px，双击恢复默认）；底部为固定操作区（折叠/展开 + 主题按钮，不随长菜单滚走），折叠成 56px 图标窄轨（只显示一级菜单图标，二级不进入窄轨；完整菜单 display:none 保持挂载，分组展开状态与插槽状态不丢）；菜单区独立纵向滚动；偏好经 `doublog_sidebar_layout_v1` 全站共享持久化（拖动仅在 pointerup 落盘）；宽度/折叠绝不作为业务子树 key；菜单字号 14px，模块标题 16px 等宽字体（font-mono），标题下方不显示说明文字，徽标与页脚 11px；菜单行高 36px、行间距 4px；带 children 的激活分区菜单项右侧配折叠/展开按钮（SVG 雪佛龙图标，viewBox 0 0 20 20、stroke 1.5、w-4 h-4，收起态 rotate -90°，按钮 w-8 h-8 rounded-lg 图标档位，遵循 ui-baseline.md；2026-10-18 前为文本字符 `⌄`/`›`，渲染游离且档位不符，已修）。内容画布一律 `max-w-[1700px] px-10 py-8`，页面内部不再重复加全局 padding。门户、登录和日记公开分享保留独立外壳。**前端不适配移动端**：已移除移动端菜单抽屉、响应式断点类（sm:/md:/lg:/xl:）、触屏拖拽分支与 viewport meta，全部页面按桌面宽屏单态渲染；新增页面禁止引入任何响应式断点类或移动端专属 UI。
 - **下拉选择**使用 `@/shared/ui/Select`。单选、多选和允许自由输入的联想字段共用选框与浮层设计，交互由 `@rc-component/select` 提供。业务方传入 `options`、`value`、`onChange` 和可访问名称。动态选项以业务 ID 标识，菜单跟随主题并支持键盘操作。
-- **菜单契约**：`useModuleNavigation({title?,subtitle?,items,activeKey,onSelect,sidebar?})`；item 支持 `key/label/icon/to/badge/active/children/onClick`，children 可任意递归。路由菜单用 Link，本地视图用 onSelect。Context 只暴露稳定 setter，侧栏状态刷新不会连带重渲染页面。PageHeader 将原 tabs 适配到公共菜单，不再绘制独立顶栏；注册的 subtitle 不在公共侧栏显示；主题按钮统一放侧栏底部。生活子视图、订阅设置、gamemap 章节/视图和 vault 分类/标签使用多级菜单。
+- **菜单契约**：`useModuleNavigation({title?,subtitle?,items,activeKey,onSelect,sidebar?})`；item 支持 `key/label/icon/to/badge/active/children/onClick`，children 可任意递归。路由菜单用 Link，本地视图用 onSelect。Context 只暴露稳定 setter，侧栏状态刷新不会连带重渲染页面。PageHeader 将原 tabs 适配到公共菜单，不再绘制独立顶栏；注册的 subtitle 不在公共侧栏显示；主题按钮统一放侧栏底部。生活子视图、订阅设置和 gamemap 章节/视图使用多级菜单。
 - **布局细节**：日记本与导出放公共侧栏 sidebar 插槽，剧情图谱的章节按钮/摘要也使用侧栏插槽；密码库保留条目列表/详情两面板及工具栏，安全检查与工具栏共用 ModuleShell 的左右留白；文章页保留文档树/正文/目录；配置中心左侧为独立 namespace 导航（先创建空间，再管理该空间的 KV）。gamemap 游戏工作区显式提供 `calc(100dvh - 100px)` 高度（至少 600px），避免 React Flow 父容器无高度导致空画布；画布/网格/HUD/缩放控件/小地图随主题变化。数据加载失败显示重试，懒加载或渲染失败由 ModuleErrorBoundary 兜底。- **性能（2026-10-13）**：Todo 七个视图改为按需加载；农历日历从订阅概览拆到独立 ExpiryCalendar chunk；文章编辑预览用 useDeferredValue 延后 Markdown 解析；Steam 轮询防重入、后台页面暂停、游戏名称缓存 60s；日志实时追尾防重入/后台暂停，增量合并用 Set；日记搜索 300ms 防抖并忽略过时结果，统计等独立视图不再额外拉时间线。仍保持文章预取/SWR 与稳定 innerHTML 引用。模块内导航不重挂路由子树。
 - **⚠️ Tailwind 扫描失效事故（2026-09-19，已修复）**：症状=全系统 UI 崩（内联 SVG 失去尺寸约束撑满整页、间距全乱、深色类失效）。根因有三：① **tailwindcss 4.3.0 扫描器 bug**（部分 utilities 静默跳过/多目录合并扫描丢候选）——升级 4.3.3；② vite.config URL 式别名 `'@': '/src'` 干扰模块图——改 `path.resolve(__dirname, 'src')`；③ index.css 的 `@source` 路径**相对 CSS 文件**（src/index.css）而非 CWD，`../` 与 `!` 写法都会静默失效——最终形态：`@import "tailwindcss" source(none);` + 按能力目录显式 `@source "./app"` 等（见 src/index.css）。**诊断技巧**：对页面 style 标签文本用 JS `indexOf('w-3')` 定位（grep `.w-3{` 会被非压缩空格换行骗）；CSS 里类名转义 `.w-\[104px\]`，正则查转义前形式必误报
 - **4.3.3 残留 bug 规避**：**任意值色 + 透明度修饰**（如 `dark:bg-[#100f0e]/95`、`bg-[rgba(...)]`）不会被编译（标准色+透明度如 `dark:bg-white/[0.04]` 正常）——此类需求一律写显式无修饰等价类（如 `dark:bg-[#141312]`）。新增深色样式后在 /logs 页抽查 `getComputedStyle` 确认真的生成了

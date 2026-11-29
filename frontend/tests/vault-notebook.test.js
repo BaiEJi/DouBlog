@@ -136,30 +136,13 @@ test('restore sends only ciphertext and the supported metadata, including legacy
 })
 
 
-test('recovery reset preserves nondefault legacy KDF parameters, the original VEK and the recovery channel', async () => {
-  const { argon2id } = await import('@noble/hashes/argon2.js')
-  const { rewrapVaultKey, unlockVault, decryptBlob, encryptBlob, toB64 } = await import('../src/vault/components/crypto.js')
-  const params = { m: 8192, t: 1, p: 1 }
-  const original = crypto.getRandomValues(new Uint8Array(32))
-  async function wrap(secret) {
-    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12))
-    const derived = argon2id(new TextEncoder().encode(secret), salt, { ...params, dkLen:32 })
-    const kek = await crypto.subtle.importKey('raw', derived, 'AES-GCM', false, ['encrypt'])
-    const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv}, kek, original)
-    derived.fill(0)
-    return { salt:toB64(salt), box:{n:toB64(iv), ct:toB64(bytes)} }
-  }
-  const recovery = 'aa22'.repeat(16), current = await wrap('old master'), alt = await wrap(recovery)
-  const account = { kdf_params:params, kdf_salt:current.salt, recovery_salt:alt.salt, wrapped_vault_key:current.box, recovery_wrapped_vault_key:alt.box }
-  original.fill(0)
-  const sample = await encryptBlob(await unlockVault(account, 'old master', false), {service:'legacy fixture'})
-  const replacement = await rewrapVaultKey(account,recovery,true,'replacement',false)
-  assert.deepEqual(replacement.params,params)
-  const next = {...account, kdf_params:replacement.params, kdf_salt:replacement.salt, wrapped_vault_key:replacement.box}
-  for (const [secret,recover] of [['replacement',false],[recovery,true]]) {
-    const key = await unlockVault(next,secret,recover)
-    assert.equal(key.extractable,false)
-    assert.deepEqual(await decryptBlob(key,sample),{service:'legacy fixture'})
-  }
-  await assert.rejects(unlockVault(next,'old master',false))
+test('vault material supports one password wrapper', async () => {
+  const { createVaultMaterial, unlockVault, decryptBlob, encryptBlob } = await import('../src/vault/components/crypto.js')
+  const password = 'isolated-vault-fixture'
+  const { account } = await createVaultMaterial(password)
+  const key = await unlockVault(account, password)
+  assert.equal(key.extractable, false)
+  assert.equal(Object.hasOwn(account, 'recovery_wrapped_vault_key'), false)
+  assert.deepEqual(await decryptBlob(key, await encryptBlob(key, { service: 'fixture' })), { service: 'fixture' })
+  await assert.rejects(unlockVault(account, 'wrong password'))
 })

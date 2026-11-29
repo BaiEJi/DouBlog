@@ -17,7 +17,6 @@ export const SECRET_KINDS = [
   { key: 'recovery_key', label: 'Recovery Key', secret: true },
   { key: 'security_question', label: 'Security Question', secret: true },
 ]
-export const LOGIN_METHODS = ['Password', 'Passkey', 'OAuth', 'Phone SMS', 'QR Code']
 
 // 展示层中文映射（存储值保持英文枚举，改翻译不用动数据）
 export const TYPE_LABELS = {
@@ -31,10 +30,6 @@ export const CATEGORY_LABELS = {
 export const SECRET_KIND_LABELS = {
   '2fa_secret': '两步验证密钥', backup_code: '备份码', pin: 'PIN 码',
   api_key: 'API Key', recovery_key: '恢复密钥', security_question: '安全问题',
-}
-export const METHOD_LABELS = {
-  Password: '密码', Passkey: '通行密钥', OAuth: '第三方登录',
-  'Phone SMS': '短信验证', 'QR Code': '扫码登录',
 }
 
 export function emptyItem() {
@@ -57,11 +52,9 @@ export function emptyItem() {
     email: '',             // 邮箱（可选）
     real_name: '',         // 实名人（可选）
     identities: [],       // { type:'email'|'phone', value, role:'primary'|'recovery' }
-    login_methods: [],
     secrets: [],          // { kind, question?, value }
     custom_fields: [],    // { key, value, secret }
     notes: '',
-    tags: [],
   }
 }
 
@@ -304,14 +297,13 @@ export function usageDays(entry) {
 }
 
 // ─── 搜索 ────────────────────────────────────────────────
-/** 条目匹配：服务名/用户名/邮箱/手机/域名/标签/Account ID */
+/** 条目匹配：服务名/用户名/邮箱/手机/域名/昵称 */
 export function itemMatches(item, query, groupLabel = '') {
   const q = query.trim().toLowerCase()
   if (!q) return true
   const d = item.data
   const haystack = [
     d.service, siteLabel(accountSiteName(d)), loginName(d), d.username, d.purpose, d.account_id, d.app_name, d.phone, d.email, d.real_name, groupLabel,
-    ...(d.tags || []),
     ...(d.urls || []).map(u => u.value),
     ...(d.identities || []).map(i => i.value),
   ].filter(Boolean).join(' ').toLowerCase()

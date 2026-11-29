@@ -12,7 +12,7 @@ const context = await browser.newContext({ viewport:{width:1440,height:920} })
 const page = await context.newPage(), errors = [], writes = []
 page.setDefaultTimeout(16000)
 page.on('pageerror', error => errors.push(error.message))
-page.on('request', request => { if (request.url().includes('/api/vault/') && request.postData()) writes.push({ url:request.url(), body:request.postData() }) })
+page.on('request', request => { if (request.url().includes('/api/vault/') && !request.url().endsWith('/account/unlock') && request.postData()) writes.push({ url:request.url(), body:request.postData() }) })
 const serviceCalls = []
 page.on('request', request => { if (request.url().includes('/api/vault/')) serviceCalls.push(request.url()) })
 await context.addInitScript(() => {
@@ -30,9 +30,11 @@ const text = value => page.getByText(value,{exact:true})
 const open = name => page.getByTitle('查看 ' + name, {exact:true}).click()
 const closeSettings = () => btn('关闭设置').click()
 const results = [], done = label => { results.push(label); console.log('PASS ' + label) }
-const master = 'QA-notebook-Master-101', changed = 'QA-notebook-Recovered-202'
+const source = await fs.readFile(new URL('../../backend/app/vault/default_setup.py', import.meta.url), 'utf8')
+const master = source.match(/^DEFAULT_VAULT_MASTER_PASSWORD = '([^']+)'$/m)[1]
+const wrongMaster = 'isolated-wrong-vault-password'
 const password = 'QA-demo-account!603!', csvSecret = 'QA-CSV-local-only!023'
-let recovery, project, keepFile
+let project, keepFile
 async function request(method, url, data, separateHeaders) {
   const r = await context.request.fetch(base + url, {method, data, headers:separateHeaders})
   assert.ok(r.ok(), method + ' ' + url + ' ' + r.status())
@@ -59,18 +61,17 @@ async function restoreIntoEmpty() {
   await text('创建密码库').first().waitFor()
   const fixture = await page.evaluate(async master => {
     const {createVaultMaterial, unlockVault, encryptBlob} = await import('/src/vault/components/crypto.js')
-    const {account,recoveryKey} = await createVaultMaterial(master)
-    const key = await unlockVault(account,master,false)
+    const {account} = await createVaultMaterial(master)
+    const key = await unlockVault(account,master)
     const rows = []
     for (let id = 1; id <= 7; id++) rows.push({id,blob:await encryptBlob(key,{
       service:'恢复样本 '+id,username:'qa'+id,password:{value:'QA test pass '+id},tags:[],identities:[],urls:[],
     })})
     return { backup: {format:'doublog-vault-backup',version:2,account,items:rows,attachments:[],
-      category_catalog:await encryptBlob(key,[{key:'qa-category',label:'隔离目录'}])}, recoveryKey }
+      category_catalog:await encryptBlob(key,[{key:'qa-category',label:'隔离目录'}])} }
   },master)
   await pick(page.getByLabel('选择加密备份'),'fresh.json',JSON.stringify(fixture.backup))
-  await page.getByLabel('使用备份的恢复密钥').check()
-  await page.getByLabel('备份验证口令').fill(fixture.recoveryKey); await btn('验证并恢复').click()
+  await page.getByLabel('备份验证口令').fill(master); await btn('验证并恢复').click()
   await unlock(); await page.getByTitle('查看 恢复样本 1').waitFor()
   await btn('筛选').click()
   await page.getByLabel('账号分类').click(); await page.getByRole('option',{name:'隔离目录'}).waitFor()
@@ -141,82 +142,31 @@ async function restoreIntoEmpty() {
   done('locking cancels in-flight disclosure checks, delayed file encryption/upload and late CSV preview')
 }
 
-async function resetEmptyVault(output) {
+async function fixedPassword(output) {
   await page.goto(base + '/vault')
-  await page.getByPlaceholder('主密码（≥8 位）').fill(master)
-  await page.getByPlaceholder('再输入一次', {exact:true}).fill(master)
   await btn('创建密码库').click()
-  await text('保存你的恢复密钥').waitFor()
-  const oldRecovery = await page.locator('div.select-all').textContent()
-  await page.getByRole('checkbox').check()
-  await btn('已保存，进入解锁').click()
-  const stale = await context.newPage()
-  const staleBtn = name => stale.getByRole('button', {name, exact:true})
-  await stale.goto(base + '/vault')
-  await stale.getByPlaceholder('输入主密码…').fill(master)
-  await staleBtn('解锁密码库').click()
-  await staleBtn('新增账号').click()
-  await stale.getByLabel('名称', {exact:true}).fill('旧窗口的测试草稿')
-
-  await btn('忘记主密码？使用恢复密钥').click()
-  await btn('重新设置空密码库').click()
-  await page.getByRole('heading', {name:'重新设置空密码库'}).waitFor()
+  const input = page.getByLabel('主密码', { exact: true })
+  await input.waitFor()
+  assert.equal(await input.inputValue(), '')
+  assert.equal(await btn('忘记主密码？使用恢复密钥').count(), 0)
   for (const theme of ['light', 'dark']) {
     await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark')
-    await page.screenshot({path:path.join(output,'empty-reset-' + theme + '.png'), animations:'disabled'})
+    await page.screenshot({path:path.join(output,'fixed-lock-' + theme + '.png'),animations:'disabled'})
   }
-  await page.getByPlaceholder('主密码（≥8 位）').fill(changed)
-  await page.getByPlaceholder('再输入一次', {exact:true}).fill(changed)
-  await btn('设置新主密码并生成恢复密钥').click()
-  await text('保存你的恢复密钥').waitFor()
-  const newRecovery = await page.locator('div.select-all').textContent()
-  assert.notEqual(oldRecovery, newRecovery)
-  await page.getByRole('checkbox').check()
-  await btn('已保存，进入解锁').click()
-  await staleBtn('保存').click()
-  await stale.getByRole('alert').filter({hasText:'密钥已变化'}).waitFor()
-  await stale.close()
-  assert.equal((await request('GET','/api/vault/items')).total, 0)
-  await page.getByPlaceholder('输入主密码…').fill(master)
+  await input.fill(wrongMaster)
   await btn('解锁密码库').click()
   await page.getByRole('alert').filter({hasText:'主密码不正确'}).waitFor()
-  await btn('忘记主密码？使用恢复密钥').click()
-  await page.getByLabel('设置新主密码').uncheck()
-  await page.getByLabel('恢复密钥',{exact:true}).fill(oldRecovery)
-  await btn('解锁密码库').click()
-  await page.getByRole('alert').filter({hasText:'恢复密钥不正确'}).waitFor()
-  await page.getByLabel('恢复密钥',{exact:true}).fill(newRecovery)
-  await btn('解锁密码库').click()
-  await btn('锁定').click()
-  await unlock(changed)
-  done('empty vault reinitialized; both new credentials unlock and a stale tab cannot save its old ciphertext')
-
-  await btn('新增账号').click()
-  await page.getByLabel('名称',{exact:true}).fill('回收站样本')
-  await btn('保存').click()
-  await page.getByTitle('移入最近删除').click()
-  await btn('锁定').click()
-  await btn('忘记主密码？使用恢复密钥').click()
-  assert.equal(await btn('重新设置空密码库').count(), 0)
-  for (const secret of [master,changed,oldRecovery,newRecovery]) {
-    assert.equal(writes.some(write=>write.body.includes(secret)), false)
-  }
+  await unlock()
   assert.deepEqual(errors,[])
-  done('recently deleted records protect the vault; only encrypted material crosses the network')
+  done('fixed password unlock rejects alternate passwords')
 }
-
 async function accountGroups(output) {
   await page.goto(base + '/vault')
-  await page.getByPlaceholder('主密码（≥8 位）').fill(master)
-  await page.getByPlaceholder('再输入一次',{exact:true}).fill(master)
   await btn('创建密码库').click()
-  await text('保存你的恢复密钥').waitFor()
-  await page.getByRole('checkbox').check()
-  await btn('已保存，进入解锁').click()
   const account = await request('GET','/api/vault/account')
   const legacy = await page.evaluate(async ({account,master}) => {
     const {unlockVault,encryptBlob} = await import('/src/vault/components/crypto.js')
-    return encryptBlob(await unlockVault(account,master,false),{service:'旧版账号',username:'legacy',password:{value:'fixture'}})
+    return encryptBlob(await unlockVault(account,master),{service:'旧版账号',username:'legacy',password:{value:'fixture'}})
   },{account,master})
   await request('POST','/api/vault/items',{blob:legacy})
   await unlock()
@@ -336,7 +286,7 @@ async function accountWebsites(output) {
     return {account,blob:await encryptBlob(key,{service:'个人邮箱',username:'owner@example.test',password:{value:'qa-only'},
       urls:[{value:'https://accounts.google.com/login'}]})}
   },master)
-  await request('POST','/api/vault/account',legacy.account)
+  await request('POST','/api/vault/import',{format:'doublog-vault-backup',version:2,account:legacy.account,items:[],attachments:[]})
   await request('POST','/api/vault/items',{blob:legacy.blob})
   await page.goto(base+'/vault'); await unlock()
   assert.equal(await record('个人邮箱').locator('.vault-row-site').innerText(),'谷歌')
@@ -423,7 +373,7 @@ async function run() {
   const output = path.dirname(status.data_dir)
   assert.equal((await context.request.get(base+'/api/vault/account')).status(), 404, 'Provide an empty disposable QA database for this run')
   if (process.argv.includes('--from-backup')) return restoreIntoEmpty()
-  if (process.argv.includes('--reset-empty')) return resetEmptyVault(output)
+  if (process.argv.includes('--fixed-password')) return fixedPassword(output)
   if (process.argv.includes('--groups')) return accountGroups(output)
   if (process.argv.includes('--sites')) return accountWebsites(output)
   await page.goto(base+'/')
@@ -447,10 +397,7 @@ async function run() {
   done('portal entry, standalone service before vault setup, existing project credential validates')
 
   await page.goto(base+'/vault')
-  await page.getByPlaceholder('主密码（≥8 位）').fill(master); await page.getByPlaceholder('再输入一次',{exact:true}).fill(master)
-  await btn('创建密码库').click(); await text('保存你的恢复密钥').waitFor()
-  recovery = await page.locator('div.select-all').textContent()
-  await page.getByRole('checkbox').check(); await btn('已保存，进入解锁').click()
+  await btn('创建密码库').click()
   await unlock()
   await btn('新增账号').click()
   await page.getByLabel('名称',{exact:true}).fill('协作平台')
@@ -522,39 +469,38 @@ async function run() {
   assert.ok(Math.abs(healthCard.x - toolbar.x) <= 1 && Math.abs(healthCard.width - toolbar.width) <= 1,
     'security cards should share the toolbar edges')
   await btn('锁定').click()
-  await btn('忘记主密码？使用恢复密钥').click(); await page.getByLabel('恢复密钥',{exact:true}).fill(recovery)
-  await page.getByPlaceholder('新主密码（≥8 位）').fill(changed); await page.getByPlaceholder('再输入一次新主密码').fill(changed)
-  await btn('重设主密码并解锁').click(); await page.getByTitle('查看 协作平台').waitFor()
-  await btn('锁定').click()
-  await page.getByPlaceholder('输入主密码…').fill(master); await btn('解锁密码库').click(); await page.getByRole('alert').filter({hasText:'主密码不正确'}).waitFor()
-  await unlock(changed); await open('协作平台')
+  await page.getByPlaceholder('输入主密码…').fill(wrongMaster)
+  await btn('解锁密码库').click()
+  await page.getByRole('alert').filter({hasText:'主密码不正确'}).waitFor()
+  await unlock()
+  await open('协作平台')
   assert.equal((await download(()=>btn('下载').click())).toString(),'QA attachment bytes\n第二行')
   await returnList()
-  done('recovery-key reset, rejection of old password, byte-for-byte attachment access with new password')
+  done('locks, rejects alternate passwords and preserves byte-for-byte attachment access')
 
   await backupDialog()
   keepFile = await download(()=>btn('导出加密备份 (.json)').click())
   const backup = JSON.parse(keepFile)
   assert.equal(backup.version,2); assert.equal(backup.items.length,2); assert.equal(backup.attachments.length,1)
-  assert.ok(backup.category_catalog?.ct)
+  assert.ok(backup.account.category_catalog?.ct)
   assert.equal(keepFile.includes(Buffer.from('协作平台')),false)
   await pick(page.getByLabel('选择加密备份'),'backup.json',keepFile)
-  await page.getByLabel('备份验证口令').fill(master); await btn('验证并替换当前库').click()
-  await page.getByText(/备份口令不匹配|操作失败|operation-specific|decrypt/i).first().waitFor()
+  await page.getByLabel('备份验证口令').fill(wrongMaster); await btn('验证并替换当前库').click()
+  await page.getByText(/备份必须使用当前固定主密码|operation-specific|decrypt/i).first().waitFor()
   assert.equal(writes.filter(row=>row.url.endsWith('/vault/import')).length,0)
-  await page.getByLabel('备份验证口令').fill(changed); await btn('验证并替换当前库').click()
-  await unlock(changed); await open('协作平台'); await text('note.txt').waitFor()
+  await page.getByLabel('备份验证口令').fill(master); await btn('验证并替换当前库').click()
+  await unlock(); await open('协作平台'); await text('note.txt').waitFor()
   assert.equal((await download(()=>btn('下载').click())).toString(),'QA attachment bytes\n第二行')
   await returnList()
   const legacy = {...backup,version:1,custom_categories:[]}; delete legacy.attachments; delete legacy.category_catalog
   await backupDialog(); await pick(page.getByLabel('选择加密备份'),'legacy.json',JSON.stringify(legacy))
   await page.getByText(/旧版备份不含附件/).waitFor()
-  await page.getByLabel('使用备份的恢复密钥').check(); await page.getByLabel('备份验证口令').fill(recovery); await btn('验证并替换当前库').click()
-  await unlock(changed); await page.getByTitle('查看 协作平台').waitFor()
+  await page.getByLabel('备份验证口令').fill(master); await btn('验证并替换当前库').click()
+  await unlock(); await page.getByTitle('查看 协作平台').waitFor()
   const restored = await request('GET','/api/vault/export')
   assert.equal(restored.items.length,2); assert.equal(restored.attachments.length,0)
   await validate()
-  for (const secret of [master,changed,password,csvSecret,recovery,'qa.work@example.test','QA attachment bytes']) {
+  for (const secret of [master,wrongMaster,password,csvSecret,'qa.work@example.test','QA attachment bytes']) {
     assert.equal(writes.some(write=>write.body.includes(secret)),false,'vault network payload contained a fixture secret')
   }
   assert.equal(errors.length,0,'unexpected browser exceptions')

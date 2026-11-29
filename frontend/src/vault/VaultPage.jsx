@@ -10,18 +10,19 @@ import { subscribeDataEpoch } from '../shared/dataEpoch'
 import { createVaultSession, decryptBatches } from './components/session'
 import { clearPwnedCache } from './components/hibp'
 import {
-  vaultGetAccount, vaultInitAccount, vaultRotateKeys, vaultSaveGroups,
+  vaultGetAccount, vaultInitDefaultAccount, vaultUnlockAccount, vaultSaveGroups, vaultSaveCategories, vaultSaveIntakeKey,
   vaultListItems, vaultCreateItem, vaultUpdateItem, vaultMarkUsed,
   vaultTrashItem, vaultRestoreItem, vaultAudit, vaultExport,
 } from './api'
 import {
-  createVaultMaterial, unlockVault, rewrapVaultKey, encryptBlob, decryptBlob,
-  generateRecoveryKey, cancelVaultCrypto,
+  unlockVault, encryptBlob, decryptBlob, createVaultIntakeKey, rememberVaultIntakeKey,
+  cancelVaultCrypto,
 } from './components/crypto'
 import { analyzeSecurity } from './components/core'
 import { buildSiteOptions, loginName, matchesSite, normalizeSiteName } from './components/accountBook.js'
 import { makeClipboardCopier, CLIPBOARD_OPTIONS, I, Select } from './components/ui'
 import { useCategoryCatalog, loadCustomCategories } from './components/categoryCatalog'
+import { validateCategories } from './components/categories.js'
 import ItemDetail from './components/ItemDetail'
 import ItemEditor from './components/ItemEditor'
 import Generator from './components/Generator'
@@ -60,6 +61,7 @@ function loadPrefs() {
 const EMPTY_GROUPS = { entries: [], nonce: null }
 const ACTION_LABELS = {
   groups_updated: '更新账号分组',
+  categories_updated: '更新账号类别',
   empty_vault_reinitialized: '重新设置空密码库',
   vault_initialized: '初始化 Vault', vault_keys_rotated: '密钥轮换',
   created: '新建条目', updated: '更新条目', password_changed: '修改密码',
@@ -76,7 +78,7 @@ export default function VaultPage() {
   const [items, setItems] = useState([]), [loading, setLoading] = useState(false)
   const [syncError, setSyncError] = useState('')
   const [section, setSection] = useState('all'), [mode, setMode] = useState('all')
-  const [category, setCategory] = useState(''), [tag, setTag] = useState(''), [query, setQuery] = useState('')
+  const [category, setCategory] = useState(''), [query, setQuery] = useState('')
   const [identity, setIdentity] = useState('')
   const [siteFilter, setSiteFilter] = useState('')
   const siteOptions = useMemo(() => buildSiteOptions(items), [items])
@@ -88,7 +90,8 @@ export default function VaultPage() {
   const [undo, setUndo] = useState(null), [trashVersion, setTrashVersion] = useState(0)
   const [pwned, setPwned] = useState({})
   const lastActivity = useRef(0)
-  const { catalog, replaceCustom, addCategory, renameCategory, deleteCategory, labelOf } = useCategoryCatalog(items)
+  const categoryNonce = useRef()
+  const { catalog, replaceCustom, addCategory, renameCategory, deleteCategory, labelOf } = useCategoryCatalog(items, saveCategories)
   const copier = useMemo(() => makeClipboardCopier(CLIPBOARD_OPTIONS.find(o => o.key === prefs.clipboard)?.ms ?? 30000), [prefs.clipboard])
 
   const fetchAccount = useCallback(async token => {
@@ -115,13 +118,15 @@ export default function VaultPage() {
     reloadGeneration.current += 1
     cancelVaultCrypto(); clearPwnedCache(); clearVaultClipboard()
     vekRef.current = null
+    categoryNonce.current = undefined
+    replaceCustom([])
     setItems([]); setSelectedId(null); setEditing(null); setPwned({})
     setGroupState(EMPTY_GROUPS); setGroupFilter(null)
     setGenOpen(false); setSettings(null); setUndo(null); setQuery(''); setMode('all')
-    setCategory(''); setTag(''); setIdentity(''); setSiteFilter(''); setSection('all'); setSaving(false); setLoading(false); setSyncError('')
+    setCategory(''); setIdentity(''); setSiteFilter(''); setSection('all'); setSaving(false); setLoading(false); setSyncError('')
     setPhase('loading')
     return readAccount()
-  }, [session, readAccount])
+  }, [session, readAccount, replaceCustom])
 
   useEffect(() => {
     readAccount()
@@ -201,30 +206,92 @@ export default function VaultPage() {
     setGroupState({ entries, nonce: blob?.n ?? null })
   }
 
-  async function unlock(secret, recovery, material) {
-    const token = session.begin()
-    const current = material || await fetchAccount(token)
+  async function loadCategories(key, material, token) {
+    let box = material.category_catalog
+    if (!box) {
+      const legacy = loadCustomCategories()
+      if (legacy.length) {
+        const blob = await encryptBlob(key, legacy)
+        session.assert(token)
+        const result = await vaultSaveCategories({
+          blob, expected_key: material.kdf_salt, expected_nonce: null,
+        }, { signal: session.signal() })
+        session.assert(token)
+        if (!result.success && result.code !== 409) throw new Error(result.message || '类别同步失败')
+        const latest = result.success ? result.data.category_catalog : (await fetchAccount(token))?.category_catalog
+        box = latest
+      }
+    }
+    const categories = box ? validateCategories(await decryptBlob(key, box)) : []
     session.assert(token)
-    if (!current) throw new Error('密码库尚未初始化，请刷新页面')
+    categoryNonce.current = box?.n ?? null
+    replaceCustom(categories)
+  }
+
+  async function saveCategories(categories, update) {
+    const token = session.current(), key = vekRef.current
+    if (!key || categoryNonce.current === undefined) throw new Error('请重新解锁并读取类别目录')
+    const expected = categoryNonce.current
+    let snapshot
+    if (update.action === 'delete') {
+      const trash = await vaultListItems(true, { signal: session.signal() })
+      if (!trash.success) throw new Error(trash.message || '读取最近删除失败')
+      for (const row of trash.data.items) {
+        const data = await decryptBlob(key, row.blob)
+        if (data.category === update.key) throw new Error('该类别还有最近删除的账号，请先恢复并调整类别')
+      }
+      snapshot = [...items, ...trash.data.items].map(row => [row.id, row.blob.n])
+    }
+    const blob = await encryptBlob(key, categories)
+    session.assert(token)
+    const result = await vaultSaveCategories({
+      blob, expected_key: account.kdf_salt, expected_nonce: expected,
+      ...(snapshot ? { expected_items: snapshot } : {}),
+    }, { signal: session.signal() })
+    session.assert(token)
+    if (!result.success) {
+      if (result.code === 409) {
+        const current = await fetchAccount(token)
+        if (current?.kdf_salt !== account.kdf_salt) throw new Error('密码库密钥已变化，请重新解锁')
+        await loadCategories(key, current, token)
+      }
+      throw new Error(result.message || '类别保存失败')
+    }
+    categoryNonce.current = blob.n
+  }
+
+  async function unlock(secret) {
+    const token = session.begin()
+    const result = await vaultUnlockAccount(secret, { signal: session.signal() })
+    session.assert(token)
+    if (!result.success) throw new Error(result.message || '解锁失败')
+    const current = result.data
     setAccount(current)
-    const key = await unlockVault(current, secret, recovery)
+    const key = await unlockVault(current, secret)
     session.assert(token)
     vekRef.current = key
+    if (!current.intake_key) {
+      try {
+        const intake_key = await createVaultIntakeKey(key)
+        session.assert(token)
+        const saved = await vaultSaveIntakeKey({ expected_key: current.kdf_salt, intake_key }, { signal: session.signal() })
+        session.assert(token)
+        if (saved.success) rememberVaultIntakeKey(key, saved.data.intake_key)
+      } catch {
+        session.assert(token)
+      }
+    }
     await loadGroups(key, current, token)
+    try {
+      await loadCategories(key, current, token)
+    } catch (error) {
+      session.assert(token)
+      categoryNonce.current = undefined
+      setSyncError(error.message || '类别目录无法读取')
+    }
     session.assert(token)
     setPhase('unlocked')
     await reloadItems()
-  }
-
-  async function resetMaster(recovery, newPassword) {
-    const token = session.begin()
-    const current = await fetchAccount(token)
-    session.assert(token)
-    if (!current) throw new Error('密码库尚未初始化，请刷新页面')
-    setAccount(current)
-    const material = await changeWrapping(current, recovery, true, newPassword, false, session, token)
-    setAccount(material)
-    await unlock(newPassword, false, material)
   }
 
   useEffect(() => {
@@ -233,7 +300,7 @@ export default function VaultPage() {
       if (document.querySelector('dialog[open]')) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault(); setSection('all'); setSettings(null); setGenOpen(false); setEditing(null); setSelectedId(null)
-        setMode('all'); setCategory(''); setTag(''); setIdentity(''); setSiteFilter(''); setGroupFilter(null)
+        setMode('all'); setCategory(''); setIdentity(''); setSiteFilter(''); setGroupFilter(null)
         requestAnimationFrame(() => { search.current?.focus(); search.current?.select() })
       }
     }
@@ -257,12 +324,18 @@ export default function VaultPage() {
       const payload = { blob, password_updated_at: data.password_updated_at, expected_key: account.kdf_salt }
       if (existing) payload.expected_item_nonce = existing.blob.n
       if (groupState.entries && (data.group_id || existing?.data.group_id)) payload.expected_group_nonce = groupState.nonce
+      if (categoryNonce.current !== undefined && data.category !== existing?.data.category) payload.expected_category_nonce = categoryNonce.current
       const options = { signal: session.signal() }
       const result = existing ? await vaultUpdateItem(existing.id, payload, options)
         : await vaultCreateItem(payload, options)
       session.assert(token)
       if (!result.success) {
-        if (result.code === 409) { await refreshGroups(); await reloadItems() }
+        if (result.code === 409) {
+          await refreshGroups()
+          const current = await fetchAccount(token)
+          if (current?.kdf_salt === account.kdf_salt) await loadCategories(key, current, token)
+          await reloadItems()
+        }
         throw new Error(result.message || '保存失败')
       }
       if (existing) setPwned(previous => { const next = { ...previous }; delete next[existing.id]; return next })
@@ -311,8 +384,8 @@ export default function VaultPage() {
     setUndo(previous => previous?.id === id ? null : previous); setTrashVersion(v => v + 1)
     await reloadItems()
   }
-  async function restoredBackup(categories) {
-    replaceCustom(categories); await lockNow()
+  async function restoredBackup() {
+    await lockNow()
   }
 
   const selected = items.find(item => item.id === selectedId)
@@ -335,14 +408,12 @@ export default function VaultPage() {
     {syncError && <div role="alert" className="vault-notice">{syncError}
       <button className="vault-button" onClick={phase === 'error' ? readAccount : reloadItems}>重试</button></div>}
     {phase === 'loading' && <p className="vault-empty">正在读取密码库…</p>}
-    {(phase === 'setup' || phase === 'reset-empty') && <SetupView onDone={readAccount} session={session}
-      previous={phase === 'reset-empty' ? account : null} onCancel={readAccount} onRestored={restoredBackup} />}
-    {phase === 'locked' && account && <LockView onUnlock={unlock} onReset={resetMaster}
-      onEmptyReset={account.can_reinitialize_empty ? () => setPhase('reset-empty') : null} />}
+    {phase === 'setup' && <SetupView onDone={readAccount} session={session} onRestored={restoredBackup} />}
+    {phase === 'locked' && account && <LockView onUnlock={unlock} />}
     {phase === 'unlocked' && <div className={section === 'security' ? 'vault-security-view' : 'vault-content'}>
       <header className="vault-toolbar">
         <label className="vault-search">{I.search}<input ref={search} type="search" aria-label="搜索账号"
-          placeholder="搜索名称、网站、登录账号或标签" value={query} onChange={e => { setQuery(e.target.value); navigate('all') }} /></label>
+          placeholder="搜索名称、网站、登录账号或昵称" value={query} onChange={e => { setQuery(e.target.value); navigate('all') }} /></label>
         <button className="vault-button vault-primary" onClick={newItem}>{I.plus} 新增账号</button>
         <div className="vault-toolbar-tools">
           <button className="vault-button" onClick={() => setSettings('backup')}>导入</button>
@@ -363,11 +434,11 @@ export default function VaultPage() {
           <AccountList items={items} catalog={catalog} query={query} category={category} setCategory={setCategory}
             siteFilter={siteFilter} setSiteFilter={setSiteFilter} siteOptions={siteOptions.filter}
             groupFilter={groupFilter} groupNames={groupNames} groupsAvailable={groupState.entries !== null}
-            tag={tag} setTag={setTag} identity={identity} setIdentity={setIdentity} mode={mode} setMode={setMode} selectedId={selectedId} onSelect={selectItem}
+            identity={identity} setIdentity={setIdentity} mode={mode} setMode={setMode} selectedId={selectedId} onSelect={selectItem}
             onManage={() => navigate('categories')} onUsed={markUsed} copier={copier} compact={!!(editing || selected)} loading={loading} />
           {(editing || selected) && <section className="vault-record">
             {editing ? <ItemEditor key={editing === 'new' ? 'new' : editing.id}
-              initial={editing === 'new' ? null : editing.data} catalog={catalog} saving={saving} onCancel={() => setEditing(null)}
+              initial={editing === 'new' ? null : editing.data} saving={saving} onCancel={() => setEditing(null)}
               groups={groupState.entries} defaultGroup={groupFilter || ''} onGroupCommit={saveGroups}
               siteOptions={siteOptions.editor} defaultSite={siteFilter}
               onSave={data => saveItem(data, editing === 'new' ? null : editing)} /> : <>
@@ -388,138 +459,73 @@ export default function VaultPage() {
       {section === 'trash' && <RecentlyDeleted session={session} getVaultKey={getVaultKey} version={trashVersion} onRestore={restoreItem}
         onPurged={id => setUndo(previous => previous?.id === id ? null : previous)} />}
       {genOpen && <Generator copier={copier} onClose={() => setGenOpen(false)} />}
-      {settings && <SettingsView initialTab={settings} prefs={prefs} setPrefs={setPrefs} items={items} copier={copier}
-        account={account} setAccount={setAccount} session={session} getVaultKey={getVaultKey} onAppended={reloadItems}
+      {settings && <SettingsView initialTab={settings} prefs={prefs} setPrefs={setPrefs} items={items}
+        account={account} session={session} getVaultKey={getVaultKey} onAppended={reloadItems}
         onRestored={restoredBackup} onClose={() => setSettings(null)} />}
     </div>}
   </div>
 }
 
-// Both lock-screen recovery and settings replace one wrapper around the same data key.
-async function changeWrapping(account, secret, useRecovery, newSecret, replaceRecovery, session, token) {
-  let wrapped
-  try { wrapped = await rewrapVaultKey(account, secret, useRecovery, newSecret, replaceRecovery) }
-  catch (error) {
-    if (error.name !== 'OperationError') throw error
-    throw new Error(useRecovery ? '恢复密钥不正确' : '当前主密码不正确', { cause: error })
-  }
-  session.assert(token)
-  const update = replaceRecovery ? { recovery_wrapped_vault_key: wrapped.box, recovery_salt: wrapped.salt }
-    : { wrapped_vault_key: wrapped.box, kdf_salt: wrapped.salt, kdf_params: wrapped.params }
-  const result = await vaultRotateKeys({ ...update, expected_key: account.kdf_salt, expected_recovery: account.recovery_salt }, { signal: session.signal() })
-  session.assert(token)
-  if (!result.success) throw new Error(result.message || '密钥更新失败')
-  return result.data
-}
-
-function SetupView({ onDone, session, previous, onCancel, onRestored }) {
-  const [pw1, setPw1] = useState('')
-  const [pw2, setPw2] = useState('')
-  const [recovery, setRecovery] = useState(null)   // {key, confirmed}
+function SetupView({ onDone, session, onRestored }) {
   const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const [savedInput, setSavedInput] = useState('')
-
-  const start = async () => {
+  const [error, setError] = useState('')
+  async function create() {
     if (busy) return
     const token = session.current()
-    if (pw1.length < 8) return setErr('主密码至少 8 位——它保护你所有的密码，请设置强口令')
-    if (pw1 !== pw2) return setErr('两次输入不一致')
-    setErr(''); setBusy(true)
+    setBusy(true)
+    setError('')
     try {
-      const { account, recoveryKey } = await createVaultMaterial(pw1)
+      const result = await vaultInitDefaultAccount({ signal: session.signal() })
       session.assert(token)
-      const payload = previous ? { ...account, replace_empty: { kdf_salt: previous.kdf_salt, recovery_salt: previous.recovery_salt } } : account
-      const res = await vaultInitAccount(payload, { signal: session.signal() })
-      session.assert(token)
-      if (res.success) setRecovery(recoveryKey)   // 先展示 Recovery Key，用户确认后才 onDone
-      else setErr(res.message || '初始化失败')
-    } catch (e) { if (session.isCurrent(token)) setErr(e.message || '设置失败') }
-    finally { if (session.isCurrent(token)) setBusy(false) }
+      if (!result.success) throw new Error(result.message || '初始化失败')
+      await onDone()
+    } catch (failure) {
+      if (session.isCurrent(token)) setError(failure.message || '初始化失败')
+    } finally {
+      if (session.isCurrent(token)) setBusy(false)
+    }
   }
 
-  if (recovery) {
-    return (
-      <Centered title="保存你的恢复密钥" icon={I.key}>
-        <p className="text-[12.5px] text-stone-500 leading-relaxed mb-4">
-          这是唯一能在你<b className="text-stone-700 dark:text-stone-200">忘记主密码</b>时找回数据的钥匙。
-          它<b className="text-red-500">只显示这一次</b>，服务端不保存明文——请抄写或存入离线安全位置。
-        </p>
-        <div className="p-3.5 rounded-xl bg-stone-50 dark:bg-white/[0.03] border border-black/[0.07] dark:border-white/[0.07] font-mono text-xs leading-relaxed break-all select-all">{recovery}</div>
-        <div className="mt-4">
-          <label className="flex items-start gap-2 text-[12.5px] text-stone-500 cursor-pointer">
-            <input type="checkbox" checked={!!savedInput} onChange={e => setSavedInput(e.target.checked)} className="mt-0.5 accent-stone-700 dark:accent-stone-200" />
-            我已安全保存 Recovery Key，并理解：<b>Recovery Key 与主密码同时丢失时，Vault 数据将无法恢复</b>
-          </label>
-        </div>
-        <button disabled={!savedInput} onClick={() => onDone(null)}
-          className="mt-5 w-full px-4 py-2.5 rounded-xl text-sm font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition-opacity disabled:bg-stone-400 dark:disabled:bg-stone-500 disabled:cursor-not-allowed">
-          已保存，进入解锁
-        </button>
-      </Centered>
-    )
-  }
-
-  return (
-    <Centered title={previous ? '重新设置空密码库' : '创建密码库'} icon={I.shield}>
-      <p className="text-[12.5px] text-stone-500 leading-relaxed mb-5">
-        {previous ? '当前库内没有账号和附件。设置新主密码后，将生成新的恢复密钥。以前导出的备份仍使用备份时的口令。'
-          : '设置一个主密码。加密在本机完成，创建后请保存恢复密钥。'}
-      </p>
-      <input type="password" value={pw1} onChange={e => setPw1(e.target.value)} autoFocus placeholder="主密码（≥8 位）"
-        className={VAULT_INPUT} autoComplete="new-password" />
-      <input type="password" value={pw2} onChange={e => setPw2(e.target.value)} placeholder="再输入一次"
-        className={VAULT_INPUT + ' mt-2.5'} autoComplete="new-password" />
-      {err && <p className="mt-3 rounded-lg bg-red-500/10 px-3 py-2 text-[13px] text-red-600 dark:text-red-400">{err}</p>}
-      <button onClick={start} disabled={busy || !pw1 || !pw2}
-        className="mt-5 w-full px-4 py-2.5 rounded-xl text-sm font-medium bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 hover:opacity-90 transition-opacity disabled:bg-stone-400 dark:disabled:bg-stone-500 disabled:cursor-not-allowed">
-        {busy ? '正在生成加密材料…' : previous ? '设置新主密码并生成恢复密钥' : '创建密码库'}
-      </button>
-      {previous && <button type="button" className="vault-back mt-2" disabled={busy} onClick={onCancel}>返回解锁</button>}
-      {!previous && !busy && <div className="mt-6 border-t pt-4"><BackupRestore session={session} account={null} onRestored={onRestored} /></div>}
-    </Centered>
-  )
-}
-
-function LockView({ onUnlock, onReset, onEmptyReset }) {
-  const [secret, setSecret] = useState(''), [recovery, setRecovery] = useState(false)
-  const [reset, setReset] = useState(false), [newPw, setNewPw] = useState(''), [again, setAgain] = useState('')
-  const [busy, setBusy] = useState(false), [error, setError] = useState('')
-  async function submit(event) {
-    event.preventDefault()
-    if (busy || !secret) return
-    if (reset && (newPw.length < 8 || again !== newPw)) return setError('新主密码至少 8 位，两次输入须一致。')
-    setBusy(true); setError('')
-    try {
-      if (reset) await onReset(secret, newPw)
-      else await onUnlock(secret, recovery)
-    } catch (err) {
-      if (err.name !== 'AbortError') setError(err.name === 'OperationError'
-        ? (recovery ? '恢复密钥不正确' : '主密码不正确') : err.message || '解锁失败，请重试')
-    } finally { setBusy(false) }
-  }
-  function switchMode() {
-    setRecovery(!recovery); setReset(!recovery); setNewPw(''); setAgain(''); setSecret(''); setError('')
-  }
-  return <Centered title={recovery ? '使用恢复密钥' : '密码库已锁定'} icon={I.lock}>
-    <form onSubmit={submit}>
-      <input className={VAULT_INPUT} autoFocus type="password" value={secret} onChange={e => setSecret(e.target.value)}
-        autoComplete={recovery ? 'off' : 'current-password'} aria-label={recovery ? '恢复密钥' : '主密码'} placeholder={recovery ? '粘贴 Recovery Key…' : '输入主密码…'} />
-      {recovery && <>
-        <p className="mt-2 text-xs text-stone-500">恢复密钥共 16 组，每组 4 个十六进制字符。</p>
-        <label className="flex items-center gap-2 my-3 text-sm"><input type="checkbox" checked={reset} onChange={e => setReset(e.target.checked)} />设置新主密码</label>
-        {reset && <><input className={VAULT_INPUT} type="password" value={newPw} onChange={e => setNewPw(e.target.value)} autoComplete="new-password" placeholder="新主密码（≥8 位）" />
-          <input className={VAULT_INPUT + ' mt-2'} type="password" value={again} onChange={e => setAgain(e.target.value)} autoComplete="new-password" placeholder="再输入一次新主密码" /></>}
-      </>}
-      {error && <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
-      <button type="submit" className="vault-button vault-primary mt-4 w-full" disabled={busy || !secret}>
-        {busy ? '正在验证…' : reset ? '重设主密码并解锁' : '解锁密码库'}</button>
-      <button type="button" className="vault-back mt-2" disabled={busy} onClick={switchMode}>{recovery ? '使用主密码解锁' : '忘记主密码？使用恢复密钥'}</button>
-      {recovery && onEmptyReset && <button type="button" className="vault-button mt-2" disabled={busy} onClick={onEmptyReset}>重新设置空密码库</button>}
-    </form>
+  return <Centered title="创建密码库" icon={I.shield}>
+    <p className="text-sm text-stone-500 dark:text-stone-400">密码库使用后台固定主密码。</p>
+    {error && <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+    <button type="button" className="vault-button vault-primary mt-4 w-full" disabled={busy} onClick={create}>
+      {busy ? '正在创建…' : '创建密码库'}
+    </button>
+    {!busy && <div className="mt-6 border-t pt-4"><BackupRestore session={session} account={null} onRestored={onRestored} /></div>}
   </Centered>
 }
 
+function LockView({ onUnlock }) {
+  const [secret, setSecret] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function submit(event) {
+    event.preventDefault()
+    if (busy || !secret) return
+    setBusy(true)
+    setError('')
+    try {
+      await onUnlock(secret)
+    } catch (failure) {
+      if (failure.name !== 'AbortError') setError(failure.name === 'OperationError'
+        ? '密码库的密钥材料无法解开' : failure.message || '解锁失败，请重试')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <Centered title="密码库已锁定" icon={I.lock}>
+    <form onSubmit={submit}>
+      <input className={VAULT_INPUT} autoFocus type="password" value={secret} onChange={e => setSecret(e.target.value)}
+        autoComplete="current-password" aria-label="主密码" placeholder="输入主密码…" />
+      {error && <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <button type="submit" className="vault-button vault-primary mt-4 w-full" disabled={busy || !secret}>
+        {busy ? '正在验证…' : '解锁密码库'}
+      </button>
+    </form>
+  </Centered>
+}
 function Centered({ title, icon, children }) {
   return (
     <div className="min-h-[60vh] flex items-center justify-center p-6 bg-stone-50 dark:bg-[#100f0e]">
@@ -534,21 +540,21 @@ function Centered({ title, icon, children }) {
           {children}
         </div>
         <p className="mt-6 text-center text-[11.5px] text-stone-400 dark:text-stone-500">
-          零知识端到端加密 · 密钥仅存于本机内存 · 服务端只存密文
+          浏览器解密条目 · 服务端保存密文
         </p>
       </div>
     </div>
   )
 }
 
-function SettingsView({ prefs, setPrefs, account, setAccount, items, copier, initialTab, session, getVaultKey, onRestored, onAppended, onClose }) {
+function SettingsView({ prefs, setPrefs, account, items, initialTab, session, getVaultKey, onRestored, onAppended, onClose }) {
   const [tab, setTab] = useState(initialTab)
   return (
     <div className="fixed inset-0 z-[150] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/30 dark:bg-black/60" onClick={onClose} />
       <div role="dialog" aria-modal="true" aria-label="密码库设置" className="relative w-full max-w-lg max-h-[85vh] bg-white dark:bg-stone-900 border border-black/[0.08] dark:border-white/[0.08] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         <div className="relative shrink-0 flex flex-wrap items-center gap-1 px-3 pr-12 pt-3 border-b border-black/[0.06] dark:border-white/[0.06]">
-          {[['general', '通用'], ['security', '主密码与恢复'], ['backup', '导入与备份'], ['activity', '活动记录']].map(([k, l]) => (
+          {[['general', '通用'], ['backup', '导入与备份'], ['activity', '活动记录']].map(([k, l]) => (
             <button key={k} onClick={() => setTab(k)}
               className={'px-3 h-9 whitespace-nowrap text-sm font-medium transition-colors border-b-2 -mb-px ' + (tab === k
                 ? 'border-stone-800 dark:border-stone-100 text-stone-900 dark:text-stone-100'
@@ -558,7 +564,6 @@ function SettingsView({ prefs, setPrefs, account, setAccount, items, copier, ini
         </div>
         <div className="overflow-y-auto p-5">
           {tab === 'general' && <GeneralTab prefs={prefs} setPrefs={setPrefs} account={account} />}
-          {tab === 'security' && <SecurityTab session={session} account={account} setAccount={setAccount} copier={copier} />}
           {tab === 'backup' && <BackupTab items={items} account={account} session={session} getVaultKey={getVaultKey} onRestored={onRestored} onAppended={onAppended} />}
           {tab === 'activity' && <ActivityTab items={items} />}
         </div>
@@ -593,7 +598,7 @@ function GeneralTab({ prefs, setPrefs, account }) {
         <h4 className="text-[12px] font-medium text-stone-500 mb-2">安全属性</h4>
         <ul className="text-[12px] text-stone-400 space-y-1 leading-relaxed">
           <li>· 加密：Argon2id（t={account_kdf(account, 't')}, m={account_kdf(account, 'm')} KiB）派生 KEK + AES-256-GCM</li>
-          <li>· 零知识：服务端仅存密文与包裹后的密钥材料</li>
+          <li>· 服务端保存条目密文与包裹后的密钥材料</li>
           <li>· 密钥仅存内存，不写入 localStorage / Cookie / 日志</li>
         </ul>
       </div>
@@ -601,73 +606,6 @@ function GeneralTab({ prefs, setPrefs, account }) {
   )
 }
 function account_kdf(account, key) { return account?.kdf_params?.[key] ?? '?' }
-
-function SecurityTab({ account, setAccount, copier, session }) {
-  const [cur, setCur] = useState(''), [useRecovery, setUseRecovery] = useState(false)
-  const [rotatePw, setRotatePw] = useState('')
-  const [n1, setN1] = useState('')
-  const [n2, setN2] = useState('')
-  const [msg, setMsg] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [newRecovery, setNewRecovery] = useState(null)
-
-  const changePw = async () => {
-    if (n1.length < 8) return setMsg('新密码至少 8 位')
-    if (n1 !== n2) return setMsg('两次新密码不一致')
-    setBusy(true); setMsg('')
-    try {
-      const material = await changeWrapping(account, cur, useRecovery, n1, false, session, session.current())
-      setAccount(material); setMsg('主密码已修改'); setCur(''); setN1(''); setN2('')
-    } catch (error) { if (error.name !== 'AbortError') setMsg(error.message) } finally { setBusy(false) }
-  }
-
-  const rotateRecovery = async () => {
-    setBusy(true); setMsg('')
-    try {
-      const key = generateRecoveryKey()
-      const material = await changeWrapping(account, rotatePw, false, key, true, session, session.current())
-      setAccount(material); setNewRecovery(key); setRotatePw('')
-    } catch (error) { if (error.name !== 'AbortError') setMsg(error.message) } finally { setBusy(false) }
-  }
-
-  const input = VAULT_INPUT
-
-  return (
-    <div className="space-y-7">
-      {newRecovery ? (
-        <div>
-          <h4 className="text-sm font-semibold mb-2">新的恢复密钥（仅显示一次）</h4>
-          <div className="p-3 rounded-xl bg-stone-50 dark:bg-white/[0.03] border border-black/[0.07] dark:border-white/[0.07] font-mono text-xs break-all select-all">{newRecovery}</div>
-          <button onClick={() => copier(newRecovery)} className="mt-2 px-3 h-8 rounded-lg text-[12px] text-stone-500 hover:bg-black/5 dark:hover:bg-white/5 transition-colors">复制</button>
-        </div>
-      ) : (
-        <>
-          <div>
-            <h4 className="text-sm font-semibold mb-2.5">修改主密码</h4>
-            <label className="flex items-center gap-2 my-2 text-sm"><input type="checkbox" checked={useRecovery} onChange={e => { setUseRecovery(e.target.checked); setCur(''); setMsg('') }} />使用恢复密钥验证</label>
-            <input type="password" className={input} placeholder={useRecovery ? '恢复密钥' : '当前主密码'} value={cur} onChange={e => setCur(e.target.value)} autoComplete={useRecovery ? 'off' : 'current-password'} />
-            <input type="password" className={input + ' mt-2'} placeholder="新主密码（≥8 位）" value={n1} onChange={e => setN1(e.target.value)} autoComplete="new-password" />
-            <input type="password" className={input + ' mt-2'} placeholder="再输入一次" value={n2} onChange={e => setN2(e.target.value)} autoComplete="new-password" />
-            <div className="flex items-center gap-3 mt-3">
-              <button onClick={changePw} disabled={busy || !cur || !n1}
-                className="px-3.5 h-9 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-40">
-                {busy ? '派生密钥中…' : '修改主密码'}</button>
-              <span className="text-[11.5px] text-stone-400">仅需重包裹密钥，不重加密数据</span>
-            </div>
-          </div>
-          <div className="pt-5 border-t border-black/[0.06] dark:border-white/[0.06]">
-            <h4 className="text-sm font-semibold mb-1.5">轮换恢复密钥</h4>
-            <p className="text-[11.5px] text-stone-400 mb-2.5">生成新的恢复密钥（旧密钥立即作废）。需验证当前主密码。</p>
-            <input type="password" className={input} placeholder="当前主密码" value={rotatePw} onChange={e => setRotatePw(e.target.value)} autoComplete="current-password" />
-            <button onClick={rotateRecovery} disabled={busy || !rotatePw}
-              className="mt-2.5 px-3.5 h-9 rounded-lg border border-black/10 dark:border-white/15 text-sm text-stone-600 dark:text-stone-300 hover:bg-black/5 dark:hover:bg-white/5 transition-colors disabled:opacity-40">轮换恢复密钥</button>
-          </div>
-        </>
-      )}
-      {msg && <p className="text-[12px] text-stone-500">{msg}</p>}
-    </div>
-  )
-}
 
 function BackupTab({ items, account, session, getVaultKey, onRestored, onAppended }) {
   const [csvStep, setCsvStep] = useState(0)
@@ -689,7 +627,7 @@ function BackupTab({ items, account, session, getVaultKey, onRestored, onAppende
       const res = await vaultExport({ signal: session.signal() })
       session.assert(token)
       if (!res.success) throw new Error(res.message || '导出失败')
-      const payload = { ...res.data, category_catalog: await encryptBlob(getVaultKey(), loadCustomCategories()) }
+      const payload = res.data
       session.assert(token)
       download('vault-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(payload, null, 2), 'application/json')
     } catch (error) { if (session.isCurrent(token)) setCsvErr(error.message) }
@@ -699,7 +637,9 @@ function BackupTab({ items, account, session, getVaultKey, onRestored, onAppende
     setCsvErr('')
     try {
       const token = session.current()
-      await unlockVault(account, csvPw, false)
+      const result = await vaultUnlockAccount(csvPw, { signal: session.signal() })
+      if (!result.success) throw new Error(result.message)
+      await unlockVault(result.data, csvPw)
       session.assert(token)
       const rows = [['name', 'url', 'username', 'password', 'notes', 'site_name']]
       for (const i of items) {
@@ -721,7 +661,7 @@ function BackupTab({ items, account, session, getVaultKey, onRestored, onAppende
       {csvErr && <p role="alert" className="text-sm text-red-600">{csvErr}</p>}
       <div>
         <h4 className="text-sm font-semibold mb-1.5">加密备份（推荐）</h4>
-        <p className="text-[11.5px] text-stone-400 mb-2.5">包含账号、最近删除的记录和加密附件。可以使用备份时的主密码或恢复密钥还原。</p>
+        <p className="text-[11.5px] text-stone-400 mb-2.5">备份包含账号、最近删除的记录和加密附件。恢复时输入当前固定主密码。</p>
         <button onClick={exportEncrypted}
           className="px-3.5 h-9 rounded-lg bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900 text-sm font-medium hover:opacity-90 transition-opacity">导出加密备份 (.json)</button>
       </div>

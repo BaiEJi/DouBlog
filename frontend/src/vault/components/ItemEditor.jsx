@@ -1,10 +1,9 @@
 /**
- * Vault 条目编辑器：全字段表单。改密码时自动推进 PasswordHistory（可填原因）。
+ * Vault 条目编辑器。改密码时自动推进 PasswordHistory（可填原因）。
  */
 import { useState } from 'react'
 import {
-  CATEGORIES, SECRET_KINDS, LOGIN_METHODS,
-  CATEGORY_LABELS, SECRET_KIND_LABELS, METHOD_LABELS,
+  SECRET_KINDS, SECRET_KIND_LABELS,
   passwordEntropy, strengthLabel, applyPasswordChange, emptyItem,
 } from './core'
 import { generatePassword } from './core'
@@ -35,12 +34,11 @@ function AddBtn({ onClick, children }) {
   )
 }
 
-export default function ItemEditor({ initial, catalog, groups, defaultGroup, onGroupCommit, siteOptions, defaultSite, onCancel, onSave, saving }) {
+export default function ItemEditor({ initial, groups, defaultGroup, onGroupCommit, siteOptions, defaultSite, onCancel, onSave, saving }) {
   const [d, setD] = useState(() => ({ ...emptyItem(), group_id: initial ? '' : defaultGroup, site_name: initial ? '' : defaultSite, ...(initial || {}) }))
   const [pwInput, setPwInput] = useState(d.password?.value || '')
   const [pwReason, setPwReason] = useState('')
   const [showPw, setShowPw] = useState(false)
-  const [tagInput, setTagInput] = useState('')
   const [searchingSites, setSearchingSites] = useState(false)
   const [saveError, setSaveError] = useState('')
 
@@ -61,11 +59,6 @@ export default function ItemEditor({ initial, catalog, groups, defaultGroup, onG
     Promise.resolve(onSave(next)).catch(error => { if (error.name !== 'AbortError') setSaveError(error.message || '保存失败') })
   }
 
-  const addTag = () => {
-    const t = tagInput.trim().replace(/,$/, '')
-    if (t && !next(d.tags).includes(t) && next(d.tags).length < 20) patch({ tags: [...next(d.tags), t] })
-    setTagInput('')
-  }
   const next = (v) => v || []
 
   const genOpts = { length: 20, uppercase: true, lowercase: true, numbers: true, symbols: true }
@@ -98,10 +91,15 @@ export default function ItemEditor({ initial, catalog, groups, defaultGroup, onG
         </div>
       </div>
       <GroupPicker groups={groups} value={d.group_id} onChange={id => patch({ group_id: id })} onCommit={onGroupCommit} />
-      <label className="vault-field">登录账号
-        <input className={input} value={loginName(d)} autoComplete="off" placeholder="用户名、邮箱或手机号"
-          onChange={e => patch({ login: e.target.value, username: e.target.value })} />
-      </label>
+      <div className="grid grid-cols-2 gap-x-3">
+        <label className="vault-field min-w-0">登录账号
+          <input className={input} value={loginName(d)} autoComplete="off" placeholder="输入登录账号"
+            onChange={e => patch({ login: e.target.value, username: e.target.value })} />
+        </label>
+        <label className="vault-field min-w-0">昵称
+          <input className={input} value={d.account_id} onChange={e => patch({ account_id: e.target.value })} placeholder="可选" />
+        </label>
+      </div>
       <div className="mb-1">
         <label className={label}>密码</label>
         <div className="flex gap-1.5">
@@ -142,31 +140,12 @@ export default function ItemEditor({ initial, catalog, groups, defaultGroup, onG
             <input className={input} value={d.purpose || ''} onChange={e => patch({ purpose: e.target.value })} placeholder="例如：个人、工作" />
           </label>
       <div className="grid grid-cols-2 gap-4 mb-4">
-        <div>
-          <label className={label}>分类</label>
-          <Select aria-label="条目类别" className="w-full" value={d.category} onChange={v => patch({ category: v })}
-            options={(catalog || CATEGORIES.map(k => ({ key: k, label: CATEGORY_LABELS[k] || k }))).map(c => ({ value: c.key, label: c.label }))} />
-        </div>
-        <div>
-          <label className={label}>App 名称</label>
+        <label className="vault-field min-w-0">App 名称
           <input className={input} value={d.app_name} onChange={e => patch({ app_name: e.target.value })} placeholder="（App 类条目填写）" />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-4 mb-4">
-        <div>
-          <label className={label}>手机号</label>
-          <input className={input} value={d.phone} onChange={e => patch({ phone: e.target.value })} placeholder="可选，如 +86 138****1234" />
-        </div>
-        <div>
-          <label className={label}>邮箱</label>
-          <input className={input} value={d.email} onChange={e => patch({ email: e.target.value })} placeholder="可选，如 name@example.com" />
-        </div>
-      </div>
-
-      <div className="mb-4">
-        <label className={label}>实名人</label>
-        <input className={input} value={d.real_name} onChange={e => patch({ real_name: e.target.value })} placeholder="可选，账号归属人的真实姓名" />
+        </label>
+        <label className="vault-field min-w-0">实名人
+          <input className={input} value={d.real_name} onChange={e => patch({ real_name: e.target.value })} placeholder="可选，账号归属人的真实姓名" />
+        </label>
       </div>
 
         {pwChanged && pwInput && initial && (
@@ -198,25 +177,6 @@ export default function ItemEditor({ initial, catalog, groups, defaultGroup, onG
           ))}
         </div>
         <AddBtn onClick={() => patch({ urls: [...(d.urls?.length ? d.urls : [{ value: '', label: '' }]), { label: '', value: '' }] })}>添加网址</AddBtn>
-      </div>
-
-      <div className="mb-4">
-        <label className={label}>绑定身份（邮箱 / 手机号）</label>
-        <div className="space-y-1.5">
-          {next(d.identities).map((x, i) => (
-            <Row key={i} onRemove={() => patch({ identities: d.identities.filter((_, j) => j !== i) })}>
-              <Select aria-label="身份类型" className="w-[6rem]" value={x.type} title="身份类型"
-                onChange={v => patch({ identities: d.identities.map((y, j) => j === i ? { ...y, type: v } : y) })}
-                options={[{ value: 'email', label: 'Email' }, { value: 'phone', label: 'Phone' }]} />
-              <Select aria-label="身份用途" className="w-[7rem]" value={x.role || 'primary'} title="身份用途"
-                onChange={v => patch({ identities: d.identities.map((y, j) => j === i ? { ...y, role: v } : y) })}
-                options={[{ value: 'primary', label: '主要' }, { value: 'recovery', label: '恢复用' }]} />
-              <input className={input} value={x.value} placeholder="xxx@gmail.com"
-                onChange={e => patch({ identities: d.identities.map((y, j) => j === i ? { ...y, value: e.target.value } : y) })} />
-            </Row>
-          ))}
-        </div>
-        <AddBtn onClick={() => patch({ identities: [...next(d.identities), { type: 'email', value: '', role: 'primary' }] })}>添加身份</AddBtn>
       </div>
 
       <div className="mb-4">
@@ -269,47 +229,6 @@ export default function ItemEditor({ initial, catalog, groups, defaultGroup, onG
           ))}
         </div>
         <AddBtn onClick={() => patch({ custom_fields: [...next(d.custom_fields), { key: '', value: '', secret: false }] })}>添加字段</AddBtn>
-      </div>
-
-      <div className="mb-4">
-        <label className={label}>登录方式</label>
-        <div className="flex gap-1.5 flex-wrap">
-          {LOGIN_METHODS.map(m => {
-            const on = next(d.login_methods).includes(m)
-            return (
-              <button key={m} type="button"
-                onClick={() => patch({ login_methods: on ? d.login_methods.filter(x => x !== m) : [...next(d.login_methods), m] })}
-                className={'px-2.5 h-8 rounded-lg text-[12px] transition-colors ' + (on
-                  ? 'bg-stone-900 dark:bg-stone-100 text-white dark:text-stone-900'
-                  : 'text-stone-500 hover:bg-black/5 dark:hover:bg-white/5 border border-black/10 dark:border-white/10')}>
-                {METHOD_LABELS[m] || m}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      <div className="mb-4">
-        <label className={label}>标签 Tags</label>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {next(d.tags).map(t => (
-            <span key={t} className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-black/[0.05] dark:bg-white/[0.07] text-[12px] text-stone-600 dark:text-stone-300">
-              {t}
-              <button type="button" onClick={() => patch({ tags: d.tags.filter(x => x !== t) })}
-                className="w-4 h-4 rounded-full text-stone-400 hover:text-red-500 text-sm leading-none">×</button>
-            </span>
-          ))}
-          <input value={tagInput} onChange={e => setTagInput(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag() } }}
-            onBlur={addTag}
-            placeholder="加标签…"
-            className="w-24 bg-transparent text-[12px] text-stone-600 dark:text-stone-300 placeholder:text-stone-400 focus:outline-none" />
-        </div>
-      </div>
-
-      <div className="mb-4">
-        <label className={label}>昵称 / Account ID</label>
-        <input className={input} value={d.account_id} onChange={e => patch({ account_id: e.target.value })} placeholder="可选" />
       </div>
 
         </div>

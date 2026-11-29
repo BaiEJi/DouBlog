@@ -6,6 +6,7 @@ import { previewCsv } from './csvImport'
 
 import { restorePayload } from './backup.js'
 import { readGroups } from './groups.js'
+import { validateCategories } from './categories.js'
 
 const button = 'vault-button'
 const primary = 'vault-button vault-primary'
@@ -104,14 +105,13 @@ export function BackupRestore({ account, session, onRestored }) {
   const start = useFileJob(session)
   const [backup, setBackup] = useState(null)
   const [secret, setSecret] = useState('')
-  const [recovery, setRecovery] = useState(false)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
 
   async function read(file) {
     if (!file) return
     const job = start()
-    setBusy(true); setBackup(null); setSecret(''); setRecovery(false); setMessage('')
+    setBusy(true); setBackup(null); setSecret(''); setMessage('')
     try {
       const value = JSON.parse(await file.text())
       job.assert()
@@ -129,10 +129,15 @@ export function BackupRestore({ account, session, onRestored }) {
     setBusy(true); setMessage('')
     try {
       const encrypted = restorePayload(backup, account?.kdf_salt ?? null)
-      const key = await unlockVault(encrypted.account, secret, recovery)
+      const key = await unlockVault(encrypted.account, secret)
       await readGroups(key, encrypted.account.group_catalog)
       job.assert()
-      const categories = backup.category_catalog ? await decryptBlob(key, backup.category_catalog) : backup.custom_categories
+      if (encrypted.account.category_catalog) {
+        validateCategories(await decryptBlob(key, encrypted.account.category_catalog))
+      } else {
+        const categories = validateCategories(backup.custom_categories ?? [])
+        encrypted.account.category_catalog = await encryptBlob(key, categories)
+      }
       for (const rows of [backup.items, backup.attachments || []]) {
         for (const row of rows) { job.assert(); await decryptBlob(key, row.blob) }
       }
@@ -141,9 +146,9 @@ export function BackupRestore({ account, session, onRestored }) {
       job.assert()
       if (!result.success) throw new Error(result.message || '恢复失败')
       setSecret(''); setBackup(null)
-      await onRestored(Array.isArray(categories) ? categories : [])
+      await onRestored()
     } catch (err) {
-      if (job.isCurrent()) setMessage(err.name === 'OperationError' ? '备份口令不匹配或密文受损' : err.message || '恢复失败')
+      if (job.isCurrent()) setMessage(err.name === 'OperationError' ? '备份必须使用当前固定主密码' : err.message || '恢复失败')
     } finally { if (job.isCurrent()) setBusy(false) }
   }
 
@@ -156,8 +161,7 @@ export function BackupRestore({ account, session, onRestored }) {
     </label>
     {backup && <div className="vault-import-confirm">
       <p>包含 {backup.items.length} 个账号、{backup.attachments?.length || 0} 个附件{(backup.version ?? 1) === 1 ? '（旧版备份不含附件）' : ''}。</p>
-      <label className="block mb-2"><input type="checkbox" checked={recovery} disabled={busy} onChange={e => { setRecovery(e.target.checked); setSecret('') }} /> 使用备份的恢复密钥</label>
-      <input type="password" aria-label="备份验证口令" autoComplete="off" placeholder={recovery ? '备份的恢复密钥' : '备份的主密码'}
+      <input type="password" aria-label="备份验证口令" autoComplete="off" placeholder="输入当前固定主密码"
         className="vault-input" value={secret} disabled={busy} onChange={e => setSecret(e.target.value)} />
       <div className="vault-actions">
         <button className={primary} disabled={busy || !secret} onClick={restore}>{account ? '验证并替换当前库' : '验证并恢复'}</button>

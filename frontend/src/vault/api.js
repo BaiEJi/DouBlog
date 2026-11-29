@@ -1,25 +1,34 @@
 import { apiFetch } from '@/shared/client'
 
-/** ─── Vault（零知识密码库，见 docs/vault-design.md）─────────
- * 所有载荷均为客户端加密后的密文；本文件不出现任何明文口令参数 */
+/** Vault 接口。解锁由后端核对固定主密码，条目内容以密文传输。 */
 
 export async function vaultGetAccount(options) {
   const res = await apiFetch('/api/vault/account', options)
   return { status: res.status, data: await res.json() }
 }
 
-export async function vaultInitAccount(account, options) {
-  const res = await apiFetch('/api/vault/account', { ...options, method: 'POST', body: JSON.stringify(account) })
+export async function vaultInitDefaultAccount(options) {
+  const res = await apiFetch('/api/vault/account/default', { ...options, method: 'POST' })
   return res.json()
 }
 
-export async function vaultRotateKeys(payload, options) {
-  const res = await apiFetch('/api/vault/account/keys', { ...options, method: 'PUT', body: JSON.stringify(payload) })
+export async function vaultUnlockAccount(password, options) {
+  const res = await apiFetch('/api/vault/account/unlock', { ...options, method: 'POST', body: JSON.stringify({ password }) })
   return res.json()
 }
 
 export async function vaultSaveGroups(payload, options) {
   const res = await apiFetch('/api/vault/account/groups', { ...options, method: 'PUT', body: JSON.stringify(payload) })
+  return res.json()
+}
+
+export async function vaultSaveIntakeKey(payload, options) {
+  const res = await apiFetch('/api/vault/account/intake-key', { ...options, method: 'PUT', body: JSON.stringify(payload) })
+  return res.json()
+}
+
+export async function vaultSaveCategories(payload, options) {
+  const res = await apiFetch('/api/vault/account/categories', { ...options, method: 'PUT', body: JSON.stringify(payload) })
   return res.json()
 }
 
