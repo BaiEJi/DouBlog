@@ -13,12 +13,26 @@
 |---|---|
 | 查看所有账号 `list_passwords` | 无参数，一次返回全部可读取的在用账号。每条包含 ID、名称、网站、登录账号和分组 |
 | 新增分组 `create_group` | `name`。同名时返回现有分组 ID |
-| 新增密码 `add_password` | 必填 `name`、`password`，可填 `username`、`website`、`url`、`notes`、`group_id` |
-| 查找密码 `find_password` | 用 `query` 搜索名称、网站、登录账号或分组。单条查询传 `item_id`。需要当前密码原文时再传 `include_password: true` |
-| 修改密码 `update_password` | `item_id` 和要修改的字段。更换密码会保留旧密码历史。传 `group_id: null` 可移至未分组 |
+| 新增密码 `add_password` | 必填 `name`，其余账号表单字段选填 |
+| 查找密码 `find_password` | 用 `query` 搜索账号摘要。传 `item_id` 查看完整表单资料，`include_password: true` 返回当前密码，`include_secrets: true` 返回密钥和机密自定义字段的值 |
+| 修改密码 `update_password` | 传 `item_id` 和需要修改的表单字段。更换密码会保留旧密码历史 |
 | 删除密码 `delete_password` | `item_id`。条目移至最近删除，可在网页恢复 |
 
-现有模块令牌可继续使用。`add_password` 沿用原开放状态，其余新工具默认关闭。网页负责附件、审计、备份和永久删除。账号密文和分组目录继续使用现有加密格式，服务端处理 MCP 调用时在内存中解密所需数据。要求返回密码时，当前密码原文会进入客户端工具上下文。
+新增和修改共用网页表单字段：
+
+| 表单 | MCP 参数 |
+|---|---|
+| 名称、所属网站、分组 | `name`、`website`、`group_id` |
+| 登录账号、昵称、密码 | `username`、`nickname`、`password` |
+| 登录网址、主网址标签、备注 | `url`、`url_label`、`notes` |
+| 用途、App 名称、实名人、到期提醒 | `purpose`、`app_name`、`real_name`、`expiry_days` |
+| 其他登录地址 | `other_urls` 数组，元素含 `value` 和选填 `label` |
+| 密钥 | `secrets` 数组，元素含 `kind`、`value`，安全问题可填 `question`。类型填 `2fa_secret`、`backup_code`、`pin`、`api_key`、`recovery_key` 或 `security_question` |
+| 自定义字段 | `custom_fields` 数组，元素含 `key`、`value` 和选填的 `secret` |
+
+修改时省略的字段沿用原值。修改数组时提交完整列表，空数组清空。用 `group_id: null` 移至未分组，用 `expiry_days: null` 关闭提醒，`0` 表示每次提醒。密码可留空，保留原样输入的前后空格。
+
+现有模块令牌和工具开放状态继续生效。网页负责附件、审计、备份和永久删除。账号和分组继续按原格式加密保存，服务端处理 MCP 调用时在内存中解密所需数据。显式请求的密码和密钥原文会进入客户端工具上下文。
 
 ## 1. 功能概述
 

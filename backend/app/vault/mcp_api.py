@@ -1,7 +1,7 @@
 from base64 import b64decode
 from datetime import datetime, timezone
 from functools import cached_property, wraps
-from typing import Annotated
+from typing import Annotated, Literal
 from unicodedata import normalize
 from uuid import uuid4
 
@@ -24,26 +24,59 @@ from .models import VaultAccount, VaultItem
 
 Name = Annotated[str, StringConstraints(min_length=1, max_length=300),
                  Field(description='在密码库显示的账号名称。', examples=['个人邮箱'])]
-Password = Annotated[ContentText, Field(min_length=1, max_length=4096,
-                                       description='要保存的密码，保留前后空格。', examples=['示例密码'])]
+Password = Annotated[ContentText, Field(max_length=4096, description='要保存的密码，保留前后空格。', examples=['示例密码'])]
+SECRET_KINDS = Literal['2fa_secret', 'backup_code', 'pin', 'api_key', 'recovery_key', 'security_question']
+DETAIL_TEXT_FIELDS = {'nickname': 'account_id', 'notes': 'notes', 'purpose': 'purpose',
+                      'app_name': 'app_name', 'real_name': 'real_name'}
 
 
 class CreateGroup(Input):
     name: str = Field(min_length=1, max_length=40, description='分组名称。已存在同名分组时返回该分组。', examples=['个人'])
 
 
+class LoginUrl(Input):
+    value: str = Field(max_length=2048, description='登录网址。', examples=['https://example.test/sso'])
+    label: str = Field(default='', max_length=500, description='网址标签。', examples=['单点登录'])
+
+
+class VaultSecret(Input):
+    kind: SECRET_KINDS = Field(description='密钥类型，可用 2fa_secret、backup_code、pin、api_key、recovery_key、security_question。',
+                               examples=['pin'])
+    value: ContentText = Field(description='密钥或答案原文。', examples=['demo-pin'])
+    question: str = Field(default='', description='安全问题，仅用于 security_question。', examples=['示例问题'])
+
+
+class CustomField(Input):
+    key: str = Field(description='字段名称。', examples=['租户编号'])
+    value: ContentText = Field(description='字段内容。', examples=['demo-001'])
+    secret: bool = Field(default=False, description='是否将字段内容作为机密。', examples=[False])
+
+
 class PasswordDetails(Input):
     username: str = Field(default='', max_length=500, description='登录账号。', examples=['me@example.test'])
+    nickname: str = Field(default='', description='账号昵称。', examples=['办公账号'])
     website: str = Field(default='', max_length=500, description='所属网站或应用名称。', examples=['邮箱'])
     url: str = Field(default='', max_length=2048, description='主登录网址。', examples=['https://example.test/login'])
-    notes: str = Field(default='', max_length=16000, description='账号备注。', examples=['收取个人邮件'])
+    url_label: str = Field(default='', max_length=500, description='主登录网址的标签。', examples=['网页入口'])
+    notes: ContentText = Field(default='', max_length=16000, description='账号备注。', examples=['收取个人邮件'])
+    purpose: str = Field(default='', description='账号用途。', examples=['项目协作'])
+    app_name: str = Field(default='', description='App 名称。', examples=['办公应用'])
+    real_name: str = Field(default='', description='账号归属人的实名。', examples=['示例用户'])
+    expiry_days: int | None = Field(default=None, ge=0, le=3650,
+                                    description='密码到期提醒天数。null 关闭，0 为每次提醒。', examples=[90])
+    other_urls: list[LoginUrl] = Field(default_factory=list, description='其他登录地址。编辑时传入完整列表，空数组清空。',
+                                      examples=[[{'value': 'https://example.test/sso', 'label': '单点登录'}]])
+    secrets: list[VaultSecret] = Field(default_factory=list, description='密钥列表。编辑时传入完整列表，空数组清空。',
+                                      examples=[[{'kind': 'pin', 'value': 'demo-pin'}]])
+    custom_fields: list[CustomField] = Field(default_factory=list, description='自定义字段。编辑时传入完整列表，空数组清空。',
+                                            examples=[[{'key': '租户编号', 'value': 'demo-001', 'secret': False}]])
     group_id: str | None = Field(default=None, min_length=1, max_length=128,
-                                 description='分组 ID，来自新增分组的返回值。传 null 表示未分组。', examples=['g_123'])
+                                 description='分组 ID，可从新增分组或单条账号详情取得。传 null 表示未分组。', examples=['g_123'])
 
 
 class AddPassword(PasswordDetails):
     name: Name
-    password: Password
+    password: Password = ''
 
 
 class PasswordId(Input):
@@ -52,13 +85,14 @@ class PasswordId(Input):
 
 class UpdatePassword(PasswordDetails, PasswordId):
     name: Name | None = Field(default=None, description='新的账号名称。', examples=['个人邮箱'])
-    password: Password | None = Field(default=None, description='新的密码，保留前后空格。', examples=['示例密码'])
+    password: Password | None = Field(default=None, description='新的密码，保留前后空格。空字符串清空密码。', examples=['示例密码'])
 
 
 class FindPassword(Paged):
     query: str = Field(default='', max_length=300, description='按名称、网站、登录账号或分组搜索。', examples=['个人邮箱'])
     item_id: IntId | None = Field(default=None, description='按账号 ID 查看单条记录。', examples=[12])
     include_password: bool = Field(default=False, description='返回当前密码原文，仅用于按 ID 查看单条记录。', examples=[False])
+    include_secrets: bool = Field(default=False, description='返回密钥原文及机密自定义字段的值，仅用于按 ID 查看单条记录。', examples=[False])
 
 
 def _account():
@@ -162,26 +196,37 @@ def create_group(args):
 
 
 def _apply_details(data, fields, cipher):
-    for source, target in [('name', 'service'), ('website', 'site_name'), ('username', 'username'), ('notes', 'notes')]:
+    for source, target in {'name': 'service', 'website': 'site_name', **DETAIL_TEXT_FIELDS}.items():
         if source in fields and fields[source] is not None:
             data[target] = fields[source]
+    if 'username' in fields:
+        data['login'] = data['username'] = fields['username']
     if 'group_id' in fields:
         group_id = fields['group_id']
         if group_id and not any(group['id'] == group_id for group in cipher.groups()):
             raise HTTPException(400, '分组不存在，请先新增分组')
         data['group_id'] = group_id or ''
-    if 'url' in fields:
-        urls = data.get('urls') or []
-        url = fields['url']
-        data['urls'] = [{**(urls[0] if urls else {}), 'value': url}, *urls[1:]] if url else urls[1:]
+    for field in ('expiry_days', 'secrets', 'custom_fields'):
+        if field in fields:
+            data[field] = fields[field]
+    if {'url', 'url_label', 'other_urls'} & fields.keys():
+        urls = data.get('urls')
+        urls = urls if isinstance(urls, list) else []
+        primary = dict(urls[0]) if urls and isinstance(urls[0], dict) else {'value': ''}
+        if 'url' in fields:
+            primary['value'] = fields['url']
+        if 'url_label' in fields:
+            primary['label'] = fields['url_label']
+        others = fields.get('other_urls', urls[1:])
+        data['urls'] = [primary, *others] if primary.get('value') or primary.get('label') or others else []
 
 
 @_write
 def add_password(args):
-    """新增一条密码记录。填写名称和密码即可保存，也可指定网站、登录账号和分组。"""
+    """按网页表单新增账号。名称必填，可同时填写密码、网址、密钥和自定义字段。"""
     routes._lock_item_write()
     cipher = VaultCipher(_account())
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc).isoformat() if args.password else None
     data = {'v': 1, 'type': 'Website', 'category': 'Other', 'group_id': '', 'password': {'value': args.password},
             'password_updated_at': now, 'password_history': [], 'urls': []}
     _apply_details(data, args.model_dump(exclude_unset=True), cipher)
@@ -200,7 +245,7 @@ def update_password(args):
     item = _item(args.item_id, lock=True)
     data = cipher.item(item)
     fields = args.model_dump(exclude_unset=True, exclude={'item_id'})
-    if not fields or not any(value is not None or field == 'group_id' for field, value in fields.items()):
+    if not any(value is not None or field in {'group_id', 'expiry_days'} for field, value in fields.items()):
         raise HTTPException(400, '请提供要修改的字段')
     _apply_details(data, fields, cipher)
     updated = {}
@@ -237,21 +282,55 @@ def _first_text(*values):
     return next((value for value in values if isinstance(value, str) and value), '')
 
 
+def _records(value):
+    return (entry for entry in value if isinstance(entry, dict)) if isinstance(value, list) else ()
+
+
 def _summary(item, data, groups, *, include_url=False):
-    identities = data.get('identities')
-    identity = next((value for identity in (identities if isinstance(identities, list) else [])
-                     if isinstance(identity, dict) and identity.get('role') != 'recovery'
+    identity = next((value for identity in _records(data.get('identities'))
+                     if identity.get('role') != 'recovery'
                      and (value := _first_text(identity.get('value')))), '')
+    login = data.get('login')
+    if not isinstance(login, str):
+        login = _first_text(data.get('username'), data.get('email'), data.get('phone'), identity, data.get('account_id'))
     result = {
         'id': item.id, 'name': _first_text(data.get('service')), 'website': _first_text(data.get('site_name')),
-        'username': _first_text(data.get('login'), data.get('username'), data.get('email'), data.get('phone'),
-                                identity, data.get('account_id')),
+        'username': login,
         'group': groups.get(_first_text(data.get('group_id')), '未分组'),
     }
     if include_url:
-        urls = data.get('urls')
-        result['url'] = next((value for url in (urls if isinstance(urls, list) else [])
-                              if isinstance(url, dict) and (value := _first_text(url.get('value')))), '')
+        result['url'] = next((value for url in _records(data.get('urls')) if (value := _first_text(url.get('value')))), '')
+    return result
+
+
+def _detail(item, data, groups, *, include_password, include_secrets):
+    result = _summary(item, data, groups)
+    result.update({field: _first_text(data.get(key)) for field, key in DETAIL_TEXT_FIELDS.items()})
+    urls = data.get('urls')
+    urls = urls if isinstance(urls, list) else []
+    primary = urls[0] if urls and isinstance(urls[0], dict) else {}
+    result.update(
+        group_id=_first_text(data.get('group_id')) or None,
+        url=_first_text(primary.get('value')),
+        url_label=_first_text(primary.get('label')),
+        other_urls=[{'value': _first_text(url.get('value')), 'label': _first_text(url.get('label'))}
+                    for url in _records(urls[1:])],
+        expiry_days=data.get('expiry_days'),
+        secrets=[],
+        custom_fields=[],
+    )
+    for secret in _records(data.get('secrets')):
+        entry = {'kind': _first_text(secret.get('kind')), 'question': _first_text(secret.get('question'))}
+        if include_secrets:
+            entry['value'] = _first_text(secret.get('value'))
+        result['secrets'].append(entry)
+    for field in _records(data.get('custom_fields')):
+        entry = {'key': _first_text(field.get('key')), 'secret': bool(field.get('secret'))}
+        if include_secrets or not entry['secret']:
+            entry['value'] = _first_text(field.get('value'))
+        result['custom_fields'].append(entry)
+    if include_password:
+        result['password'] = (data.get('password') or {}).get('value')
     return result
 
 
@@ -284,18 +363,15 @@ def list_passwords(args):
 
 
 def find_password(args):
-    """搜索账号并返回名称、网站、登录账号和分组。可按 ID 单独读取当前密码。"""
-    if args.include_password and args.item_id is None:
-        raise HTTPException(400, '读取密码原文请指定账号 ID')
+    """搜索账号摘要，或按 ID 查看表单全部字段。密码和密钥原文可分别请求。"""
+    if (args.include_password or args.include_secrets) and args.item_id is None:
+        raise HTTPException(400, '读取密码或密钥原文请指定账号 ID')
     cipher = VaultCipher(_account())
     groups = {group['id']: group['name'] for group in cipher.groups()}
     if args.item_id is not None:
         item = _item(args.item_id)
-        data = cipher.item(item)
-        result = _summary(item, data, groups, include_url=True)
-        if args.include_password:
-            result['password'] = (data.get('password') or {}).get('value')
-        return result
+        return _detail(item, cipher.item(item), groups, include_password=args.include_password,
+                       include_secrets=args.include_secrets)
     offset = (args.page - 1) * args.page_size
     terms = args.query.casefold().split()
     results, skipped = [], 0

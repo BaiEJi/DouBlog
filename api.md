@@ -1168,7 +1168,7 @@ POST /api/steamidler/accounts/{steamid}/idle {appids:[]} | /stop | /shared_secre
 | `gamemap` | `search_games`、`list_chapters`、`get_chapter_brief` | 查游戏、按剧情顺序查章节并组合读取事件与人物 |
 | `practice` | `search_problems`、`read_problem` | 查题库和到期复习题，读取题面、题解和代码 |
 | `steamidler` | `list_idle_profiles` | 查看已保存的游戏选择、自动恢复和累计挂机时长 |
-| `vault` | `list_passwords`、`find_password` | 列出所有在用账号摘要，或按关键词与 ID 查找 |
+| `vault` | `list_passwords`、`find_password` | 列出在用账号摘要，按关键词查找或按 ID 读取完整表单详情 |
 | `pwsvc` | `list_password_projects`、`get_project_health` | 查看项目与策略计数、聚合密码校验结果 |
 | `apihub` | `list_api_catalog`、`get_gateway_health` | 查看登记接口及现有探活和调用统计 |
 | `system` | `get_runtime_status`、`get_portal_layout` | 查看执行池、数据库运行统计和门户布局 |
